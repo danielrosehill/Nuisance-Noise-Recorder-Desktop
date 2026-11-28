@@ -17,8 +17,8 @@ DEFAULTS: dict = {
     "sample_rate": 48000,
     "channels": 1,
     "device": "",  # device name as listed by PortAudio; "" = system default
-    "input_channel": 0,  # 1-based input to keep (e.g. 1 = mic in input 1 of a 2-input interface); 0 = mix all
-    "rooms": ["Bedroom", "Living room", "Kitchen", "Balcony", "Outside"],  # editable list for the Room picker
+    "input_channel": 1,  # 1-based channel to record: 1 = left (input 1 of an interface), 2 = right
+    "rooms": ["Bedroom", "Living room", "Kitchen", "Patio", "Balcony", "Outside"],  # editable list for the Room picker
     "room": "",
     "output_device": "",  # where Listen plays to; "" = system default output
     "operator": "",
@@ -30,6 +30,11 @@ DEFAULTS: dict = {
     "openrouter_model": "google/gemini-3.8-flash",
     # OPENROUTER_API_KEY in the environment wins over this field.
     "openrouter_api_key": "",
+    # C2PA Content Credentials: signed copies audio.c2pa.wav / video.c2pa.mov in each run.
+    "c2pa_enabled": True,
+    "c2pa_tsa_url": "http://timestamp.digicert.com",  # RFC 3161 TSA embedded in the C2PA signature
+    "camera": "",
+    "evidence_view": True,  # after a video take: camera + caption + spectrogram + level, C2PA-signed  # V4L2 device, e.g. /dev/video2; "" = audio only
     "rfc3161_enabled": True,
     "rfc3161_tsa_url": "https://freetsa.org/tsr",
     "gpg_sign_key": "",

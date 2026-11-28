@@ -12,22 +12,24 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtGui import QDesktopServices, QFont, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
+    QApplication, QButtonGroup, QScrollArea, QToolButton, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout,
     QWidget,
 )
 from scipy import signal
 
-from . import APP_NAME, __version__, analysis, config, devices, manifest, openrouter, runs
+from . import APP_NAME, __version__, analysis, config, devices, manifest, openrouter, runs, video
 from .recorder import Recorder
 
 pg.setConfigOptions(antialias=True, background="#111418", foreground="#d0d4da")
 
 FFT_N = 8192
 WATERFALL_ROWS = 200  # at 20 fps = 10 s of history
+ROOM_ICONS = {"Bedroom": "🛏", "Living room": "🛋", "Kitchen": "🍳", "Patio": "🪴", "Balcony": "🌇",
+              "Outside": "🌳", "Office": "💻", "Bathroom": "🛁", "Hallway": "🚪"}
 NUISANCE_TYPES = ["Bar / amplified music", "Construction", "Traffic", "Mechanical hum / HVAC",
                   "Neighbours / voices", "Dogs / animals", "Aircraft", "Other"]
 RANGES = {"0-500 Hz": 500, "0-2 kHz": 2000, "0-8 kHz": 8000, "Full": None}
@@ -90,18 +92,16 @@ class RecordTab(QWidget):
         refresh.setToolTip("Re-scan devices after plugging something in.")
         refresh.clicked.connect(self.load_devices)
         self.in_channel = QComboBox()
-        self.in_channel.addItem("Both channels, mixed", 0)
         self.in_channel.addItem("Left channel only (ch 1)", 1)
         self.in_channel.addItem("Right channel only (ch 2)", 2)
-        self.in_channel.setToolTip("Which channel of the device to record. A 2-input USB interface sends its first "
-                                   "mic input as the left channel and its second as the right. With one mic, pick "
-                                   "its channel: mixing in an empty channel lowers the level by 6 dB.")
+        self.in_channel.setToolTip("Which channel to record. A 2-input USB interface sends input 1 as the left "
+                                   "channel and input 2 as the right. A single USB mic: leave on Left.")
         self.out_device = QComboBox()
-        self.out_device.setToolTip("Where Listen plays the mic: usually the headphone socket of your interface.")
-        self.listen_btn = QPushButton("🎧 Listen")
-        self.listen_btn.setCheckable(True)
-        self.listen_btn.setToolTip("Hear the mic through the computer. Not needed if your interface has "
-                                   "direct monitoring switched on (you would hear it twice).")
+        self.out_device.setToolTip("Where Monitor plays the mic: the output your headphones are plugged into.")
+        self.listen_btn = QCheckBox("Play mic in headphones while monitoring")
+        self.listen_btn.setChecked(True)
+        self.listen_btn.setToolTip("Untick if your interface has its own direct-monitor switch on "
+                                   "(otherwise you hear the mic twice).")
         self.listen_btn.toggled.connect(self.toggle_listen)
         self.listen_vol = QSpinBox()
         self.listen_vol.setRange(0, 400)
@@ -115,19 +115,33 @@ class RecordTab(QWidget):
         dev_row.addWidget(refresh)
         out_row = QHBoxLayout()
         out_row.addWidget(self.out_device, 1)
-        out_row.addWidget(self.listen_btn)
+        out_row.addWidget(QLabel("Volume"))
         out_row.addWidget(self.listen_vol)
         dev_form = QFormLayout()
         dev_form.addRow("Record from", dev_row)
         dev_form.addRow("Channel", self.in_channel)
-        dev_form.addRow("Listen through", out_row)
+        self.camera = QComboBox()
+        self.camera.setToolTip("Optional: also record video (H.264 + the same mic channel) and sign it with C2PA.")
+        cam_test = QPushButton("Test camera")
+        cam_test.setToolTip("Grab one frame to check what the camera sees.")
+        cam_test.clicked.connect(self.test_camera)
+        self.camera.currentIndexChanged.connect(
+            lambda *_: self._start_preview() if not (self.rec is not None and self.rec.path is not None) else None)
+        cam_row = QHBoxLayout()
+        cam_row.addWidget(self.camera, 1)
+        cam_row.addWidget(cam_test)
+        dev_form.addRow("Headphones", out_row)
+        dev_form.addRow("", self.listen_btn)
+        dev_form.addRow("Camera", cam_row)
         dev_box = QGroupBox("1. Microphone and headphones")
         dev_box.setLayout(dev_form)
 
         # --- 2. level
-        self.monitor_btn = QPushButton("Check levels")
+        self.monitor_btn = QPushButton()
         self.monitor_btn.setCheckable(True)
-        self.monitor_btn.setToolTip("Show the live level and spectrum without saving anything.")
+        self.monitor_btn.setMinimumHeight(48)
+        self.monitor_btn.setToolTip("On: live meters and spectrum, and the mic in your headphones. Nothing is saved.")
+        self._style_monitor(False)
         self.monitor_btn.toggled.connect(self.toggle_monitor)
         self.level_bar = QProgressBar()
         self.level_bar.setRange(-60, 0)
@@ -140,7 +154,7 @@ class RecordTab(QWidget):
         lvl.addWidget(self.monitor_btn)
         lvl.addWidget(self.level_bar)
         lvl.addWidget(self.level_hint)
-        lvl_box = QGroupBox("2. Set the gain")
+        lvl_box = QGroupBox("Monitor")
         lvl_box.setLayout(lvl)
 
         # --- 3. describe + record
@@ -149,31 +163,45 @@ class RecordTab(QWidget):
         self.duration.setSuffix(" s")
         self.title = QLineEdit()
         self.title.setPlaceholderText("e.g. bar music")
-        self.room = QComboBox()
-        self.room.setEditable(True)
-        self.room.setToolTip("Pick a room or type a new one; new rooms are remembered.")
+        self.room_group = QButtonGroup(self)
+        self.room_group.setExclusive(True)
+        self.room_grid = QGridLayout()
+        self.room_grid.setSpacing(4)
         self.location = QLineEdit()
         self.location.setPlaceholderText("Address or place (remembered)")
-        self.windows = QComboBox()
-        self.windows.addItems(["", "closed", "open", "partly open"])
+        self.win_open = QPushButton("WINDOW OPEN")
+        self.win_closed = QPushButton("WINDOW CLOSED")
+        self.win_group = QButtonGroup(self)
+        self.win_group.setExclusive(True)
+        for b, colour in ((self.win_open, "#ef6c00"), (self.win_closed, "#1565c0")):
+            b.setCheckable(True)
+            b.setMinimumHeight(40)
+            b.setStyleSheet(f"QPushButton{{font-weight:bold}} QPushButton:checked{{background:{colour};color:white}}")
+            self.win_group.addButton(b)
+            b.clicked.connect(self._window_changed)
+        self.window_events = []
         self.nuisance_checks = []
         nuis = QGridLayout()
         for i, name in enumerate(NUISANCE_TYPES):
-            cb = QCheckBox(name)
+            cb = QCheckBox(name.split(" / ")[0])
+            cb.setProperty("full", name)
+            cb.setToolTip(name)
             self.nuisance_checks.append(cb)
-            nuis.addWidget(cb, i // 2, i % 2)
+            nuis.addWidget(cb, i // 4, i % 4)
         self.notes = QPlainTextEdit()
         self.notes.setPlaceholderText("What you hear, what is switched off, mic position...")
         self.notes.setMaximumHeight(70)
 
         form = QFormLayout()
-        form.addRow("Title", self.title)
-        form.addRow("Room", self.room)
-        form.addRow("Windows/doors", self.windows)
-        form.addRow("Location", self.location)
-        form.addRow("Noise type", nuis)
-        form.addRow("Notes", self.notes)
-        form.addRow("Duration", self.duration)
+        form.addRow("Room", self.room_grid)
+        form.addRow("Noise", nuis)
+        more = QFormLayout()
+        more.addRow("Title", self.title)
+        more.addRow("Location", self.location)
+        more.addRow("Notes", self.notes)
+        self.ev_view = QCheckBox("Make evidence-view video (camera + time/room/window + spectrogram + level)")
+        self.ev_view.setChecked(bool(self.win.cfg.get("evidence_view", True)))
+        more.addRow("", self.ev_view)
 
         self.record_btn = QPushButton("● Record")
         self.record_btn.setStyleSheet("QPushButton{background:#b3261e;color:white;font-weight:bold;padding:8px}")
@@ -181,21 +209,53 @@ class RecordTab(QWidget):
         self.stop_btn = QPushButton("■ Stop")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_recording)
-        btns = QHBoxLayout()
-        for b in (self.record_btn, self.stop_btn):
-            btns.addWidget(b)
+        self.record_btn.setText("● Record (custom length)")
+        dur_row = QHBoxLayout()
+        dur_row.addWidget(self.duration)
+        dur_row.addWidget(self.record_btn)
+        more.addRow("Length", dur_row)
+        self.stop_btn.setMinimumHeight(34)
+        quick = QHBoxLayout()
+        quick.addWidget(QLabel("Record:"))
+        self.quick_btns = []
+        for label, secs in (("30 s", 30), ("1 min", 60), ("3 min", 180), ("5 min", 300), ("10 min", 600)):
+            qb = QPushButton("● " + label)
+            qb.setMinimumHeight(34)
+            qb.setToolTip(f"Set the duration to {label} and start recording now.")
+            qb.setStyleSheet("QPushButton{color:#b3261e;font-weight:bold}")
+            qb.clicked.connect(lambda _=False, s=secs: self.quick_record(s))
+            quick.addWidget(qb)
+            self.quick_btns.append(qb)
         self.progress = QProgressBar()
-        self.status = QLabel("Pick the microphone, press Check levels, set the gain, then Record.")
+        self.status = QLabel("Pick the microphone and headphones, turn MONITOR on, set the gain, then Record.")
         self.status.setWordWrap(True)
+        win_row = QHBoxLayout()
+        win_row.addWidget(self.win_open)
+        win_row.addWidget(self.win_closed)
         rec_v = QVBoxLayout()
+        rec_v.addLayout(win_row)
         rec_v.addLayout(form)
-        rec_v.addLayout(btns)
+        rec_v.addLayout(quick)
+        self.discard_btn = QPushButton("✕ Discard take")
+        self.discard_btn.setMinimumHeight(34)
+        self.discard_btn.setEnabled(False)
+        self.discard_btn.setToolTip("Stop now and delete this take (asks first).")
+        self.discard_btn.clicked.connect(self.discard_recording)
+        stop_row = QHBoxLayout()
+        stop_row.addWidget(self.stop_btn, 2)
+        stop_row.addWidget(self.discard_btn, 1)
+        rec_v.addLayout(stop_row)
         rec_v.addWidget(self.progress)
-        rec_box = QGroupBox("3. Describe and record")
+        more_w = QWidget()
+        more_w.setLayout(more)
+        rec_v.addWidget(self._fold("More (title, location, notes, custom length)", more_w, False))
+        rec_box = QGroupBox("Record")
         rec_box.setLayout(rec_v)
 
         left = QVBoxLayout()
-        left.addWidget(dev_box)
+        dev_box.setTitle("")
+        setup_open = not (self.win.cfg.get("device") and self.win.cfg.get("output_device"))
+        left.addWidget(self._fold("Setup: microphone, headphones, camera", dev_box, setup_open))
         left.addWidget(lvl_box)
         left.addWidget(rec_box)
         left.addWidget(self.status)
@@ -219,6 +279,9 @@ class RecordTab(QWidget):
         grid.addWidget(self.clip, 5, 0, 1, 3)
         meters = QGroupBox("Sound level (fast, ~170 ms)")
         meters.setLayout(grid)
+        meters.setVisible(False)
+        self.details = QCheckBox("Show details (dB readouts, spectrogram)")
+        left.addWidget(self.details)
         left.addWidget(meters)
         left.addStretch(1)
 
@@ -243,8 +306,17 @@ class RecordTab(QWidget):
         self.wf.addItem(self.wf_img)
         self.wf_data = None
 
+        self.cam_view = QLabel("No camera selected (Setup → Camera)")
+        self.cam_view.setAlignment(Qt.AlignCenter)
+        self.cam_view.setMinimumHeight(240)
+        self.cam_view.setStyleSheet("background:#111418;color:#8a939e")
+        self.preview = None
+        self.vcap = None
         right = QVBoxLayout()
-        right.addWidget(self.spec, 3)
+        right.addWidget(self.cam_view, 5)
+        right.addWidget(self.spec, 2)
+        self.spec.setXRange(np.log10(20), np.log10(2000), padding=0)
+        self.spec.setTitle("Live spectrum (20 Hz - 2 kHz)")
         r = QHBoxLayout()
         r.addWidget(QLabel("Spectrogram range"))
         r.addWidget(self.wf_range)
@@ -252,15 +324,24 @@ class RecordTab(QWidget):
         hold_reset.clicked.connect(lambda: setattr(self, "peak_hold", None))
         r.addWidget(hold_reset)
         r.addStretch(1)
-        right.addLayout(r)
+        detail_row = QWidget()
+        detail_row.setLayout(r)
+        right.addWidget(detail_row)
         right.addWidget(self.wf, 2)
+        for w in (detail_row, self.wf):
+            w.setVisible(False)
+        self.details.toggled.connect(lambda on: [w.setVisible(on) for w in (meters, detail_row, self.wf)])
 
         lw, rw = QWidget(), QWidget()
         lw.setLayout(left)
         rw.setLayout(right)
-        lw.setMaximumWidth(460)
+        scroll = QScrollArea()
+        scroll.setWidget(lw)
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(470)
+        scroll.setMaximumWidth(520)
         split = QSplitter()
-        split.addWidget(lw)
+        split.addWidget(scroll)
         split.addWidget(rw)
         split.setStretchFactor(1, 1)
         lay = QHBoxLayout(self)
@@ -268,6 +349,10 @@ class RecordTab(QWidget):
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
+        self.frame_timer = QTimer(self)  # camera view refresh, independent of monitoring/recording
+        self.frame_timer.timeout.connect(self._show_frame)
+        self.frame_timer.start(120)
+        QTimer.singleShot(300, self._start_preview)
         self.load_devices()
         self.apply_cfg()
 
@@ -276,10 +361,8 @@ class RecordTab(QWidget):
         cfg = self.win.cfg
         self.duration.setValue(int(cfg.get("duration_s", 60)))
         self.location.setText(cfg.get("location", ""))
-        self.room.clear()
-        self.room.addItems([""] + list(cfg.get("rooms", [])))
-        self.room.setCurrentText(cfg.get("room", ""))
-        i = self.in_channel.findData(int(cfg.get("input_channel", 0)))
+        self._build_rooms(list(cfg.get("rooms", [])), cfg.get("room", ""))
+        i = self.in_channel.findData(int(cfg.get("input_channel", 1) or 1))
         self.in_channel.setCurrentIndex(max(i, 0))
         off = cfg.get("calibration_offset_db")
         self.unit.setText("Units: dB SPL (calibration offset applied)" if off is not None
@@ -295,9 +378,18 @@ class RecordTab(QWidget):
         for i in range(self.device.count()):
             if self.device.itemData(i) == want:
                 self.device.setCurrentIndex(i)
+        self.camera.clear()
+        self.camera.addItem("No video (audio only)", "")
+        for c in video.list_cameras():
+            self.camera.addItem(f"{c['name']}  ({c['device']})", c["device"])
+        i = self.camera.findData(self.win.cfg.get("camera", ""))
+        self.camera.setCurrentIndex(max(i, 0))
         self.out_device.clear()
-        self.out_device.addItem("System default output", None)
-        for d in devices.list_outputs():
+        outs = devices.list_outputs()
+        now = devices._run(["pactl", "get-default-sink"]) or ""
+        now_label = next((d["label"] for d in outs if d["name"] == now), now or "unknown")
+        self.out_device.addItem(f"System default (now: {now_label})", None)
+        for d in outs:
             self.out_device.addItem(d["label"], d["name"])
         want = self.win.cfg.get("output_device", "")
         for i in range(self.out_device.count()):
@@ -314,13 +406,15 @@ class RecordTab(QWidget):
     # -------------------------------------------------------------------------------
     def _open(self, path=None, duration=None, tags=None):
         cfg = self.win.cfg
-        ch = self.in_channel.currentData() or 0
-        rec = Recorder(self.device_index(), int(cfg.get("sample_rate", 48000)), int(cfg.get("channels", 1)),
-                       path, duration, tags, input_channel=(ch - 1) if ch else None)
+        ch = int(self.in_channel.currentData() or 1)
+        rec = Recorder(self.device_index(), int(cfg.get("sample_rate", 48000)), 1,
+                       path, duration, tags, input_channel=ch - 1)
         rec.start()
         self.rec = rec
         if self.listen_btn.isChecked():
             self._start_listen()
+        if path is None:
+            self._style_monitor(True)
         self.max_a = -np.inf
         self.wf_data = None
         self.timer.start(50)
@@ -333,7 +427,7 @@ class RecordTab(QWidget):
             try:
                 self._save_choices()
                 self._open()
-                self.status.setText(f"Checking levels at {self.rec.samplerate} Hz. Nothing is being saved.")
+                self.status.setText(f"Monitoring at {self.rec.samplerate} Hz. Nothing is being saved.")
                 self.record_btn.setEnabled(True)
             except Exception as e:
                 self.monitor_btn.setChecked(False)
@@ -342,34 +436,129 @@ class RecordTab(QWidget):
             self.rec.stop()
             self.rec = None
             self.timer.stop()
-            self.listen_btn.setChecked(False)
+            self._style_monitor(False)
             self.level_bar.setValue(-60)
             self.status.setText("Idle.")
 
+    def _start_preview(self):
+        self._stop_preview()
+        cam = self.camera.currentData()
+        if not cam:
+            self.cam_view.clear()
+            self.cam_view.setText("No camera selected (Setup → Camera)")
+        if cam:
+            try:
+                self.preview = video.Preview(cam)
+            except Exception as e:
+                self.cam_view.setText(f"Camera preview failed: {e}")
+
+    def _stop_preview(self):
+        if self.preview:
+            self.preview.stop()
+            self.preview = None
+
+    def _show_frame(self):
+        src = self.vcap.frames if (self.vcap and self.vcap.frames) else (self.preview.frames if self.preview else None)
+        if src and src.latest:
+            pm = QPixmap()
+            if pm.loadFromData(src.latest, "JPG"):
+                self.cam_view.setPixmap(pm.scaled(self.cam_view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def test_camera(self):
+        dev = self.camera.currentData()
+        if not dev:
+            QMessageBox.information(self, "Camera", "Pick a camera first.")
+            return
+        try:
+            img = video.snapshot(dev, Path("/tmp") / "nnrec-camera-test.jpg")
+        except Exception as e:
+            QMessageBox.critical(self, "Camera test failed", str(e))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(f"What {self.camera.currentText()} sees")
+        box.setIconPixmap(QPixmap(str(img)).scaledToWidth(640, Qt.SmoothTransformation))
+        box.exec()
+
     def _save_choices(self):
         cfg = self.win.cfg
+        cfg["camera"] = self.camera.currentData() or ""
+        cfg["evidence_view"] = self.ev_view.isChecked()
         cfg["device"] = self.device.currentData() or ""
         cfg["input_channel"] = int(self.in_channel.currentData() or 0)
         cfg["output_device"] = self.out_device.currentData() or ""
-        room = self.room.currentText().strip()
+        room = self.room_value()
         cfg["room"] = room
         if room and room not in cfg.get("rooms", []):
             cfg["rooms"] = list(cfg.get("rooms", [])) + [room]
         cfg["location"] = self.location.text()
         config.save(cfg)
 
+    def _fold(self, title: str, body: QWidget, open_: bool) -> QWidget:
+        btn = QToolButton()
+        btn.setText(title)
+        btn.setCheckable(True)
+        btn.setChecked(open_)
+        btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        btn.setArrowType(Qt.DownArrow if open_ else Qt.RightArrow)
+        btn.setStyleSheet("QToolButton{border:none;font-weight:bold}")
+        body.setVisible(open_)
+
+        def flip(on):
+            body.setVisible(on)
+            btn.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        btn.toggled.connect(flip)
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(btn)
+        v.addWidget(body)
+        return box
+
+    def _build_rooms(self, rooms: list, current: str):
+        for b in self.room_group.buttons():
+            self.room_group.removeButton(b)
+            b.deleteLater()
+        names = list(dict.fromkeys(list(rooms) + ["Patio"]))
+        for i, name in enumerate(names):
+            b = QPushButton(f"{ROOM_ICONS.get(name, '📍')}  {name}")
+            b.setCheckable(True)
+            b.setMinimumHeight(34)
+            b.setProperty("room", name)
+            b.setStyleSheet("QPushButton:checked{background:#2e7d32;color:white;font-weight:bold}")
+            b.setChecked(name == current)
+            self.room_group.addButton(b)
+            self.room_grid.addWidget(b, i // 3, i % 3)
+
+    def room_value(self) -> str:
+        b = self.room_group.checkedButton()
+        return b.property("room") if b else ""
+
+    def window_state(self) -> str:
+        return "open" if self.win_open.isChecked() else "closed" if self.win_closed.isChecked() else ""
+
+    def _window_changed(self):
+        if self.rec is not None and self.rec.path is not None:
+            self.window_events.append({"t_s": round(self.rec.elapsed(), 2), "windows": self.window_state(),
+                                       "utc": datetime.now(timezone.utc).isoformat()})
+            self.status.setText(f"Marked: window {self.window_state()} at {self.rec.elapsed():.1f} s")
+
+    def _style_monitor(self, on):
+        if on:
+            self.monitor_btn.setText("🎧  MONITOR: ON   (click to stop)")
+            self.monitor_btn.setStyleSheet("QPushButton{background:#2e7d32;color:white;font-size:15px;font-weight:bold}")
+        else:
+            self.monitor_btn.setText("🎧  MONITOR: OFF   (click to start)")
+            self.monitor_btn.setStyleSheet("QPushButton{background:#455a64;color:white;font-size:15px;font-weight:bold}")
+
     def _start_listen(self):
         try:
-            self.rec.set_listen(True, devices.find_output(self.out_device.currentData()))
-            self.rec.listen_gain = self.listen_vol.value() / 100
+            self.rec.set_listen(True, self.out_device.currentData())
+            QTimer.singleShot(500, lambda: self.rec and self.rec.set_listen_volume(self.listen_vol.value() / 100))
         except Exception as e:
             self.listen_btn.setChecked(False)
             QMessageBox.critical(self, "Cannot open headphone output", str(e))
 
     def toggle_listen(self, on):
-        if on and self.rec is None:
-            self.monitor_btn.setChecked(True)  # opens the input; _open starts listening
-            return
         if self.rec is not None:
             if on:
                 self._start_listen()
@@ -378,25 +567,78 @@ class RecordTab(QWidget):
 
     def _listen_gain(self, v):
         if self.rec is not None:
-            self.rec.listen_gain = v / 100
+            self.rec.set_listen_volume(v / 100)
+
+    def quick_record(self, secs: int):
+        if self.rec is not None and self.rec.path is not None:
+            return  # already recording
+        self.duration.setValue(secs)
+        self.start_recording()
+
+    def _set_quick(self, on: bool):
+        for b in self.quick_btns:
+            b.setEnabled(on)
 
     def start_recording(self):
+        self._stop_preview()
         if self.rec and self.rec.path is None:
-            self.monitor_btn.setChecked(False)
+            self.monitor_btn.blockSignals(True)
+            self.rec.stop()
+            self.rec = None
+            self.monitor_btn.blockSignals(False)
         self._save_choices()
+        self.window_events = []
+        self.window_events_start = self.window_state()
         cfg = self.win.cfg
         try:
             self.run_dir = runs.new_run_dir(Path(cfg["runs_dir"]), self.title.text())
             self._open(self.run_dir / "audio.wav", float(self.duration.value()),
                        runs.wav_tags(self.title.text(), datetime.now(timezone.utc)))
+            self.vcap = None
+            cam = self.camera.currentData()
+            if cam:
+                self.vcap = video.VideoCapture(cam, self.run_dir / "video.mov", self.rec._source_name(),
+                                               self.rec.input_channel, float(self.duration.value()))
+                self.vcap.start()
+                self.vcap_camera = self.camera.currentText()
         except Exception as e:
             QMessageBox.critical(self, "Cannot start recording", str(e))
             return
         self.record_btn.setEnabled(False)
+        self._set_quick(False)
         self.monitor_btn.setEnabled(False)
+        self.monitor_btn.setText("●  RECORDING" + ("  (mic in headphones)" if self.listen_btn.isChecked() else ""))
+        self.monitor_btn.setStyleSheet("QPushButton{background:#b3261e;color:white;font-size:15px;font-weight:bold}")
         self.stop_btn.setEnabled(True)
+        self.discard_btn.setEnabled(True)
         self.progress.setRange(0, self.duration.value())
         self.status.setText(f"Recording to {self.run_dir} at {self.rec.samplerate} Hz. Keep still and quiet.")
+
+    def discard_recording(self):
+        if not (self.rec and self.rec.path is not None):
+            return
+        if QMessageBox.question(self, "Discard take?", "Stop now and delete this take? This cannot be undone.") \
+                != QMessageBox.Yes:
+            return
+        run_dir = self.run_dir
+        self.rec.stop()
+        self.rec = None
+        self.timer.stop()
+        if getattr(self, "vcap", None):
+            self.vcap.stop()
+            self.vcap = None
+        import shutil
+        shutil.rmtree(run_dir, ignore_errors=True)
+        self.stop_btn.setEnabled(False)
+        self.discard_btn.setEnabled(False)
+        self.record_btn.setEnabled(True)
+        self._set_quick(True)
+        self.monitor_btn.setEnabled(True)
+        self._style_monitor(False)
+        self.progress.setValue(0)
+        self.level_bar.setValue(-60)
+        self._start_preview()
+        self.status.setText(f"Discarded: {run_dir.name}")
 
     def stop_recording(self):
         if self.rec and self.rec.path is not None:
@@ -405,28 +647,53 @@ class RecordTab(QWidget):
     def _finish(self):
         rec, run_dir = self.rec, self.run_dir
         rec.stop()
+        video_info = None
+        if getattr(self, "vcap", None):
+            err = self.vcap.stop()
+            video_info = {"camera": self.vcap_camera, "file": "video.mov", "ffmpeg_command": self.vcap.cmd,
+                          "error": err}
+            self.vcap = None
         self.rec = None
         self.timer.stop()
+        self.monitor_btn.blockSignals(True)
+        self.monitor_btn.setChecked(False)
+        self.monitor_btn.blockSignals(False)
+        self._style_monitor(False)
+        self.level_bar.setValue(-60)
         self.stop_btn.setEnabled(False)
+        self.discard_btn.setEnabled(False)
         self.status.setText("Analysing and sealing (hashes, RFC 3161 timestamp)...")
         form = {"title": self.title.text(), "location": self.location.text(), "notes": self.notes.toPlainText(),
-                "windows": self.windows.currentText(), "operator": self.win.cfg.get("operator", ""),
-                "room": self.room.currentText().strip(),
-                "nuisance_types": [cb.text() for cb in self.nuisance_checks if cb.isChecked()]}
+                "windows": (self.window_events_start or self.window_state()), "operator": self.win.cfg.get("operator", ""),
+                "window_events": list(self.window_events),
+                "room": self.room_value(),
+                "nuisance_types": [cb.property("full") for cb in self.nuisance_checks if cb.isChecked()]}
         idx = self.device_index()
         cfg = dict(self.win.cfg)
-        self.win.bg.run(lambda: runs.finalise(run_dir, rec, idx, cfg, form), self._finalised, self._failed)
+        self.status.setText("Signing (C2PA), building the evidence view, analysing and sealing... "
+                            "(the evidence view takes about as long as the take)")
+        self.win.bg.run(lambda: runs.finalise(run_dir, rec, idx, cfg, form, video_info), self._finalised, self._failed)
 
     def _finalised(self, res):
+        self._start_preview()
+        self._set_quick(True)
+        self.progress.setValue(0)
         self.record_btn.setEnabled(True)
         self.monitor_btn.setEnabled(True)
         ts = res["seal"]["timestamp"]
+        c2 = res.get("c2pa") or {}
+        signed = ", ".join(f"{f.get('file')}: {f.get('state') or f.get('error')}" for f in c2.get("files", []))
         self.status.setText(f"Saved and sealed: {res['run_dir']}\nManifest SHA-256 {res['seal']['manifest_sha256'][:16]}..., "
-                            f"timestamp: {ts.get('status')} {ts.get('gen_time') or ''}")
+                            f"timestamp: {ts.get('status')} {ts.get('gen_time') or ''}"
+                            + (f"\nC2PA: {signed}" if signed else "")
+                            + (f"\nEvidence view: {(res.get('evidence_view') or {}).get('state') or (res.get('evidence_view') or {}).get('error')}"
+                               if res.get("evidence_view") else ""))
         self.win.analysis_tab.refresh_runs(select=Path(res["run_dir"]))
         self.win.tabs.setCurrentWidget(self.win.analysis_tab)
 
     def _failed(self, err):
+        self._start_preview()
+        self._set_quick(True)
         self.record_btn.setEnabled(True)
         self.monitor_btn.setEnabled(True)
         self.status.setText("Finalising failed: " + err)
@@ -978,6 +1245,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         if self.record_tab.rec:
             self.record_tab.rec.stop()
+        if getattr(self.record_tab, "vcap", None):
+            self.record_tab.vcap.stop()  # finish the video file cleanly
+        self.record_tab._stop_preview()  # release the camera
         super().closeEvent(e)
 
 

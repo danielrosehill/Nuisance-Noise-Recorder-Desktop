@@ -6,11 +6,12 @@ default 60 s, and shows the spectrum and sound level live while it records. It t
 analyses the sample at the frequency level and can ask an audio-capable AI model on
 OpenRouter what it hears. Every run is sealed with SHA-256 hashes, an RFC 3161 trusted
 timestamp and, optionally, a GPG signature, so you can later show that the recording
-was not altered.
+was not altered. With a webcam it also records video, and it signs the audio, the video
+and a composed **evidence view** with **C2PA Content Credentials**.
 
 | Tab | What it does |
 |---|---|
-| **Record** | Three steps. **1. Microphone and headphones:** record-from device (named sound-server sources first), input channel (*Input 1 only* for one mic on a 2-input interface), listen-through output and a *Listen* toggle with volume, for headphone monitoring through the computer. **2. Set the gain:** *Check levels* shows a colour-coded peak bar without saving. **3. Describe and record:** title, room (editable, remembered), windows/doors, location, noise-type tick boxes (bar/music, construction, traffic, mechanical hum, neighbours, animals, aircraft, other), free notes, duration. *Record* captures 24-bit WAV. Live log-frequency spectrum with peak hold, a scrolling spectrogram (0-500 Hz / 2 k / 8 k / full), and fast A- and Z-weighted level, running Leq, Max A, peak and a clipping warning. |
+| **Record** | **Setup** (folds away once set): microphone (devices named by hardware, e.g. "PCM2902 Audio Codec"), channel (left or right: a 2-input interface delivers input 1 as left), headphones output with volume, camera. **Monitor** switch: live peak bar and the mic in your headphones. **Window open / closed** buttons (a change during a take is logged with its time), **room** buttons with icons, **noise type** tick boxes, one-click **30 s / 1 / 3 / 5 / 10 min** recording, **Stop** and **Discard take**. A live camera view whenever a camera is selected, a small 20 Hz-2 kHz spectrum, and *Show details* for dB readouts (A/Z, Leq, Max A, peak) and a spectrogram. *More* holds title, location, notes and a custom length. |
 | **Analysis** | Long-term spectrum (~0.5 Hz bins) with labelled tonal peaks, 1/3-octave bands unweighted and A-weighted, low-frequency and full spectrograms, level over time with L10/L50/L90, and a tonal peak table. Also: re-analyse against a background take, verify integrity, export a ZIP, open the folder. |
 | **AI evaluation** | Sends a compressed MP3 copy, the measured metrics and your prompt to an audio-input model. Presets cover general identification, construction, bar/music, mechanical hum and traffic, and you can save your own. Structured JSON output gives sources, confidence, time ranges, evidence, tags and next steps. The result is saved and sealed in the run folder. |
 | **Settings** | Runs folder, sample rate, calibration offset and mic response file, OpenRouter key and model, TSA URL, GPG key. |
@@ -18,10 +19,31 @@ was not altered.
 
 ![Record tab](docs/screenshots/record-tab.png)
 
+*Screenshots use a synthetic skyline and synthetic 130 BPM bass, not a real recording.*
+
+![Evidence view](docs/screenshots/evidence-view.png)
+
+The **evidence view** (above) is built after a video take: the camera with the time, date
+and time zone, room, window state and noise type; a scrolling 20-500 Hz spectrogram and
+the level from the take's own audio; and a strip with both C2PA manifest IDs (the signed
+capture and this video).
+
 ## Install (Ubuntu)
 
+**Debian package** (amd64; built by GitHub Actions, attached to each
+[release](https://github.com/danielrosehill/Nuisance-Noise-Recorder-Desktop/releases)):
+
 ```bash
-sudo apt install libportaudio2 ffmpeg openssl     # ffmpeg: MP3 for the AI upload; openssl: timestamps
+sudo apt install ./nuisance-noise-recorder_<version>_amd64.deb
+```
+
+It installs a self-contained Python environment in `/opt/nuisance-noise-recorder`, the
+`nnrec` command and an app-menu entry.
+
+**From source** with uv:
+
+```bash
+sudo apt install libportaudio2 ffmpeg openssl pipewire-bin   # ffmpeg: video, MP3; openssl: timestamps, C2PA keys; pw-loopback: monitoring
 uv tool install git+https://github.com/danielrosehill/Nuisance-Noise-Recorder-Desktop
 nnrec install-desktop                              # adds "Nuisance Noise Recorder" to the app menu
 ```
@@ -34,6 +56,10 @@ launcher with it: `nnrec install-desktop --exec-prefix "with-secrets"`.
 ```
 ~/Noise-Recordings/2026-11-18T20-04-21Z_bar-music/
   audio.wav                 24-bit PCM original, RIFF INFO tags embedded
+  audio.c2pa.wav            the same audio with C2PA Content Credentials
+  video.mov                 (with a camera) H.264 + the same mic channel as 24-bit PCM
+  video.c2pa.mov            the same video with C2PA Content Credentials
+  evidence-view.c2pa.mp4    (with a camera) composed evidence view, C2PA-signed as an edit of video.c2pa.mov
   recording.json            start/end UTC+local, frames, rate, device (USB IDs, PipeWire source, input volume, noise-suppression modules), xruns, clipping, calibration
   analysis/analysis.json    all measurements (+ spectrum/thirds/spectrogram/level PNGs)
   manifest.json             SHA-256 + size of every file above, metadata, tool version
@@ -54,9 +80,12 @@ The base folder is set in **Settings → Runs folder** (`runs_dir` in
 `~/.config/nuisance-noise-recorder/config.json`; default `~/Noise-Recordings`). Every
 recording is one folder, `<runs_dir>/<UTC start, YYYY-MM-DDTHH-MM-SSZ>_<title slug>/`, holding
 the files above. Tooling should find recordings by listing that folder and reading each
-`recording.json`. These keys are stable: `title`, `room`, `windows`, `location`, `notes`,
-`nuisance_types` (list of strings), `start_utc`, `start_local`, `end_utc`, `duration_s`,
-`sample_rate_hz`, `channels`, `input_channel` (1-based, or null for a mix), `device`.
+`recording.json`. These keys are stable: `title`, `room`, `windows` (state at the start),
+`window_events` (list of `{t_s, windows, utc}` for changes during the take), `location`, `notes`,
+`nuisance_types` (list of strings), `start_utc`, `start_local`, `end_utc`, `timezone_iana`,
+`duration_s`, `sample_rate_hz`, `channels`, `input_channel` (1-based), `device`, `video`,
+`c2pa` (validation result per signed file) and `evidence_view` (result, `manifest_id`,
+`parent_manifest_id`).
 Check integrity with `nnrec verify <run-dir>` before uploading anywhere.
 
 ### Folder contract (for scripts and agent skills)
@@ -84,15 +113,21 @@ nnrec export <run-dir> [--dest x.zip]
 
 ## Notes
 
-- **Monitoring.** If your interface has a direct-monitor switch, that is zero-latency; leave
-  *Listen* off or you hear the mic twice. *Listen* plays the selected channel to any output
-  (laptop jack, interface phones) with about 150 ms of buffering and never changes what is
-  recorded. *Check levels* only drives the meters; it makes no sound.
-
-- **Monitoring.** If your interface has a direct-monitor switch, use it: zero latency, and
-  leave *Listen* off or you will hear the mic twice. *Listen* is for interfaces without one.
-  It plays the selected input to the chosen output with about 150 ms of buffering and never
-  changes what is recorded.
+- **Monitoring.** The *Monitor* switch plays the selected channel to the chosen headphones
+  through a PipeWire loopback (`pw-loopback`; tested free of dropouts, where in-app playback
+  cut in and out) and never changes what is recorded. Untick "Play mic in headphones" if
+  your interface has its own direct-monitor switch, or you will hear the mic twice.
+- **C2PA Content Credentials.** Each take is signed straight after capture with
+  [c2pa-python](https://github.com/contentauth/c2pa-python) (ES256, with an RFC 3161
+  timestamp from DigiCert's public TSA embedded in the signature). On first use the app
+  makes a local root CA and signing certificate in `~/.config/nuisance-noise-recorder/c2pa/`
+  (private keys mode 0600, never in a run folder). Verifiers will show the signature as
+  valid and the signer as **untrusted** (`signingCredential.untrusted`). A trusted signer
+  needs a certificate from a CA on the C2PA Trust List, and those are only issued to
+  products that pass the C2PA Conformance Program. What the signature proves is that the
+  file is unchanged since signing; changing one byte of the video makes it read *Invalid*
+  (`bmffHash.mismatch`). The evidence view lists the signed capture as its `parentOf`
+  ingredient, and the manifest ID printed in its strip is the one it is signed with.
 
 - **Levels are dBFS** unless you set a calibration offset. A full-scale sine reads -3 dBFS
   RMS. Use an acoustic calibrator (94 dB @ 1 kHz) to set the offset: `94 - Level Z`.

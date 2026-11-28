@@ -38,16 +38,24 @@ def cmd_record(a):
     idx = a.device if a.device is not None else devices.find(cfg.get("device", ""))
     run_dir = runs.new_run_dir(Path(a.runs_dir or cfg["runs_dir"]), a.title)
     from datetime import datetime, timezone
-    ch = a.input_channel if a.input_channel is not None else int(cfg.get("input_channel", 0))
+    ch = a.input_channel if a.input_channel is not None else int(cfg.get("input_channel", 1) or 1)
     rec = Recorder(idx, a.samplerate or cfg["sample_rate"], cfg.get("channels", 1), run_dir / "audio.wav",
                    a.seconds, runs.wav_tags(a.title, datetime.now(timezone.utc)),
                    input_channel=(ch - 1) if ch else None)
     rec.start()
+    vcap = None
+    if a.camera:
+        from . import video
+        vcap = video.VideoCapture(a.camera, run_dir / "video.mov", rec._source_name(), rec.input_channel, a.seconds)
+        vcap.start()
     rec.wait(timeout=a.seconds + 30)
+    video_info = None
+    if vcap:
+        video_info = {"camera": a.camera, "file": "video.mov", "ffmpeg_command": vcap.cmd, "error": vcap.stop()}
     form = {"title": a.title, "location": a.location or cfg.get("location", ""), "notes": a.notes,
             "operator": cfg.get("operator", ""), "windows": a.windows,
             "room": a.room, "nuisance_types": [s.strip() for s in a.nuisance.split(",") if s.strip()]}
-    _print(runs.finalise(run_dir, rec, idx, cfg, form))
+    _print(runs.finalise(run_dir, rec, idx, cfg, form, video_info))
 
 
 def cmd_analyse(a):
@@ -113,8 +121,9 @@ def main(argv=None):
     r.add_argument("--notes", default="")
     r.add_argument("--windows", default="", help="window/door state, e.g. closed")
     r.add_argument("--room", default="", help="room, e.g. Bedroom")
+    r.add_argument("--camera", default="", help="also record video from this V4L2 device, e.g. /dev/video2")
     r.add_argument("--nuisance", default="", help="comma-separated noise types, e.g. 'Bar / amplified music'")
-    r.add_argument("--input-channel", type=int, help="1-based input to keep (1 = left); 0 = mix all")
+    r.add_argument("--input-channel", type=int, help="1-based channel to record: 1 = left (default), 2 = right")
     r.add_argument("--runs-dir")
     r.set_defaults(fn=cmd_record)
 

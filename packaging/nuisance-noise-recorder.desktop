@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nuisance Noise Recorder
+Comment=Record, analyse and seal nuisance-noise evidence (audio, video, C2PA)
+Exec=/usr/bin/nnrec
+Icon=audio-input-microphone
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;

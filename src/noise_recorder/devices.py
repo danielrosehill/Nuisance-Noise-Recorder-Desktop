@@ -41,8 +41,9 @@ def list_outputs() -> list[dict]:
     labels = _sink_labels()
     out = []
     for i, d in enumerate(sd.query_devices()):
-        # Direct hw: outputs are usually held by the sound server, so only named sinks are offered.
-        if d["max_output_channels"] > 0 and d["name"] not in _ALIASES and "(hw:" not in d["name"]:
+        # Listen plays through the sound server, so only its named sinks are offered.
+        if (d["max_output_channels"] > 0 and d["name"] not in _ALIASES
+                and hostapis[d["hostapi"]]["name"] == "PulseAudio"):
             out.append({"index": i, "name": d["name"], "label": labels.get(d["name"], d["name"]),
                         "hostapi": hostapis[d["hostapi"]]["name"]})
     out.sort(key=lambda d: d["hostapi"] != "PulseAudio")

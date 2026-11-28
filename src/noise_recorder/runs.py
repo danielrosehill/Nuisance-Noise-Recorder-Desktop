@@ -30,8 +30,9 @@ def wav_tags(title: str, start: datetime) -> dict:
             "comment": "Sealed by manifest.json in the run folder; see SHA256SUMS."}
 
 
-def finalise(run_dir: Path, rec, device_index: int | None, cfg: dict, form: dict) -> dict:
-    """After capture: write recording.json, analyse, seal. `rec` is a stopped Recorder."""
+def finalise(run_dir: Path, rec, device_index: int | None, cfg: dict, form: dict,
+             video_info: dict | None = None) -> dict:
+    """After capture: C2PA-sign, write recording.json, analyse, seal. `rec` is a stopped Recorder."""
     run_dir = Path(run_dir)
     start, end = rec.start_utc, rec.end_utc or datetime.now(timezone.utc)
     meta = {
@@ -41,11 +42,13 @@ def finalise(run_dir: Path, rec, device_index: int | None, cfg: dict, form: dict
         "notes": form.get("notes", ""),
         "windows": form.get("windows", ""),
         "room": form.get("room", ""),
+        "window_events": form.get("window_events", []),  # window changes during the take, t_s from start
         "nuisance_types": form.get("nuisance_types", []),
         "start_utc": start.isoformat(),
         "start_local": start.astimezone().isoformat(),
         "end_utc": end.isoformat(),
         "timezone": str(start.astimezone().tzinfo),
+        "timezone_iana": _iana_zone(),
         "requested_duration_s": rec.duration_s,
         "duration_s": round(rec.stats.frames / rec.samplerate, 4),
         "frames": rec.stats.frames,
@@ -67,6 +70,20 @@ def finalise(run_dir: Path, rec, device_index: int | None, cfg: dict, form: dict
                         "file": Path(cfg["calibration_file"]).name if cfg.get("calibration_file") else None},
         "software": manifest.tool_info(),
     }
+    if video_info:
+        meta["video"] = video_info
+    meta["c2pa"] = _c2pa(run_dir, meta, cfg) if cfg.get("c2pa_enabled", True) else {"enabled": False}
+    if cfg.get("evidence_view", True) and (run_dir / "video.mov").exists():
+        from . import evidence_view
+        try:
+            signing = cfg.get("c2pa_enabled", True)
+            child = evidence_view.new_child_id() if signing else None
+            parent = evidence_view.parent_id(run_dir) if signing else None
+            evidence_view.build(run_dir, meta, cfg, child, parent)
+            meta["evidence_view"] = (evidence_view.sign(run_dir, meta, cfg, child) if signing
+                                     else {"file": "evidence-view.mp4"})
+        except Exception as e:  # never lose a recording over the composite
+            meta["evidence_view"] = {"error": f"{type(e).__name__}: {e}"}
     if cfg.get("calibration_file") and Path(cfg["calibration_file"]).exists():
         shutil.copy(cfg["calibration_file"], run_dir / ("calibration-" + Path(cfg["calibration_file"]).name))
     (run_dir / "recording.json").write_text(json.dumps(meta, indent=2))
@@ -74,7 +91,36 @@ def finalise(run_dir: Path, rec, device_index: int | None, cfg: dict, form: dict
     analysis.analyse(wav, run_dir / "analysis", calibration_offset=cfg.get("calibration_offset_db"),
                      calibration_file=cfg.get("calibration_file") or None)
     report = manifest.seal(run_dir, meta, cfg)
-    return {"run_dir": str(run_dir), "seal": report}
+    return {"run_dir": str(run_dir), "seal": report, "c2pa": meta.get("c2pa"),
+            "evidence_view": meta.get("evidence_view")}
+
+
+def _iana_zone() -> str:
+    import os
+    try:
+        return Path("/etc/timezone").read_text().strip()
+    except OSError:
+        p = os.path.realpath("/etc/localtime")
+        return p.split("zoneinfo/")[-1] if "zoneinfo/" in p else ""
+
+
+def _c2pa(run_dir: Path, meta: dict, cfg: dict) -> dict:
+    """Signed copies of the audio and video; the unsigned originals stay as they are."""
+    from . import c2pa_sign
+    capture = {k: meta.get(k) for k in ("title", "room", "windows", "location", "notes", "nuisance_types",
+                                        "start_utc", "end_utc", "duration_s", "input_channel")}
+    capture["audio_device"] = (meta.get("device") or {}).get("sound_server_source", {}) and \
+        meta["device"]["sound_server_source"].get("description")
+    if meta.get("video"):
+        capture["camera"] = meta["video"].get("camera")
+    out = {"enabled": True, "files": []}
+    for src, dst in (("audio.wav", "audio.c2pa.wav"), ("video.mov", "video.c2pa.mov")):
+        if (run_dir / src).exists():
+            try:
+                out["files"].append(c2pa_sign.sign(run_dir / src, run_dir / dst, capture, cfg))
+            except Exception as e:  # signing must never lose a recording
+                out["files"].append({"file": dst, "error": f"{type(e).__name__}: {e}"})
+    return out
 
 
 def list_runs(runs_dir: Path) -> list[Path]:

@@ -59,9 +59,10 @@ class Recorder:
         self._done = threading.Event()
         self._target_frames: int | None = None
         # Headphone monitoring through the computer (software playthrough).
-        self._out: sd.OutputStream | None = None
-        self._play = np.zeros(0, dtype=np.float32)
-        self._play_lock = threading.Lock()
+        self._out = None  # pw-loopback or pacat subprocess while listening
+        self._via_loopback = False
+        self._feed_listen = False
+        self._play_q: queue.Queue = queue.Queue(maxsize=400)
         self.listen_gain = 1.0
         self.listening = False
 
@@ -91,32 +92,94 @@ class Recorder:
         self._stream.start()
 
     # ---- listen (software monitoring) -------------------------------------------
-    def set_listen(self, on: bool, device: int | None = None) -> None:
-        """Play the input to an output device (default: system default output)."""
+    def set_listen(self, on: bool, sink: str | None = None) -> None:
+        """Hear the input in headphones on a sound-server sink (None = default output).
+
+        Preferred route: `pw-loopback`, a PipeWire-level loopback from the capture source to
+        the sink, so playback never depends on this process keeping up. Tested 2026-11-28 with
+        no gaps; the earlier in-app routes cut in and out (second PortAudio stream: silence;
+        pacat fed from the input callback: dropouts at 40 ms latency). Fallback when the input
+        is not a sound-server source or pw-loopback is missing: pacat fed from the callback."""
+        import shutil
+        import subprocess
         if on and self._out is None:
-            with self._play_lock:
-                self._play = np.zeros(0, dtype=np.float32)
-            self._out = sd.OutputStream(device=device, samplerate=self.samplerate, channels=2,
-                                        dtype="float32", callback=self._out_callback,
-                                        blocksize=0, latency="low")
-            self._out.start()
+            src = self._source_name()
+            if src and shutil.which("pw-loopback"):
+                pos = "FR" if self.input_channel == 1 else "FL"
+                cmd = ["pw-loopback", "-n", "nnrec-listen", "-C", src, "-c", "1", "-m", "[ MONO ]",
+                       "-i", f"audio.position=[ {pos} ]", "-l", "60"]
+                if sink:
+                    cmd += ["-P", sink]
+                self._out = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._via_loopback = True
+            else:
+                if not shutil.which("pacat"):
+                    raise RuntimeError("Listen needs pw-loopback (PipeWire) or pacat (pulseaudio-utils).")
+                cmd = ["pacat", "--playback", "--raw", "--format=float32le", f"--rate={self.samplerate}",
+                       "--channels=1", "--latency-msec=200", "--client-name=Nuisance Noise Recorder (listen)"]
+                if sink:
+                    cmd.append(f"--device={sink}")
+                self._out = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL)
+                self._via_loopback = False
+                self._play_q = queue.Queue(maxsize=400)
+                threading.Thread(target=self._listen_loop, args=(self._out, self._play_q), daemon=True).start()
         elif not on and self._out is not None:
+            if not self._via_loopback:
+                self._play_q.put(None)
             try:
-                self._out.stop()
-                self._out.close()
-            except sd.PortAudioError:
+                self._out.terminate()
+            except OSError:
                 pass
             self._out = None
         self.listening = self._out is not None
+        # The loopback gets its audio from the sound server, not from this process.
+        self._feed_listen = self.listening and not self._via_loopback
 
-    def _out_callback(self, outdata, frames, time_info, status):
-        with self._play_lock:
-            n = min(frames, len(self._play))
-            chunk = self._play[:n]
-            self._play = self._play[n:]
-        outdata[:n, 0] = chunk * self.listen_gain
-        outdata[:n, 1] = outdata[:n, 0]
-        outdata[n:] = 0
+    def set_listen_volume(self, gain: float) -> None:
+        """Headphone volume (1.0 = unity). Loopback: set on its playback stream; pacat: in-process."""
+        self.listen_gain = gain
+        if not (self._out is not None and self._via_loopback):
+            return
+        import json as _json
+        import subprocess
+        try:
+            out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True,
+                                 text=True, timeout=3).stdout
+            for s in _json.loads(out or "[]"):
+                if s.get("properties", {}).get("node.name") == "output.nnrec-listen":
+                    subprocess.run(["pactl", "set-sink-input-volume", str(s["index"]),
+                                    f"{max(0, int(gain * 100))}%"], timeout=3)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+
+    def _source_name(self) -> str | None:
+        """Sound-server source name for the input, or None for direct ALSA devices."""
+        import subprocess
+        try:
+            name = sd.query_devices(self.device if self.device is not None else sd.default.device[0])["name"]
+        except Exception:
+            return None
+        if name.startswith("alsa_input") or name.startswith("bluez_input"):
+            return name
+        if name in ("Default Source", "default", "pulse", "pipewire"):
+            try:
+                return subprocess.run(["pactl", "get-default-source"], capture_output=True, text=True,
+                                      timeout=3).stdout.strip() or None
+            except (OSError, subprocess.SubprocessError):
+                return None
+        return None
+
+    def _listen_loop(self, proc, q):
+        while True:
+            block = q.get()
+            if block is None:
+                break
+            try:
+                proc.stdin.write((block * self.listen_gain).astype("<f4").tobytes())
+                proc.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                break
 
     def stop(self) -> None:
         self.set_listen(False)
@@ -173,11 +236,11 @@ class Recorder:
             else:
                 self._live = np.roll(self._live, -n)
                 self._live[-n:] = mono
-        if self._out is not None:
-            with self._play_lock:
-                # Keep at most ~150 ms queued so monitoring latency stays low.
-                cap = int(self.samplerate * 0.15)
-                self._play = np.concatenate([self._play, mono.astype(np.float32)])[-cap:]
+        if self._feed_listen:
+            try:
+                self._play_q.put_nowait(mono.astype(np.float32))
+            except queue.Full:  # listener behind: drop audio rather than build up latency
+                pass
         if self.path is not None:
             self._q.put(block)
         if self._target_frames is not None and st.frames >= self._target_frames:
