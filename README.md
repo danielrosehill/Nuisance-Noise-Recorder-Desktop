@@ -11,7 +11,7 @@ and a composed **evidence view** with **C2PA Content Credentials**.
 
 | Tab | What it does |
 |---|---|
-| **Record** | **Setup** (folds away once set): microphone (devices named by hardware, e.g. "PCM2902 Audio Codec"), channel (left or right: a 2-input interface delivers input 1 as left), headphones output with volume, camera. **Monitor** switch: live peak bar and the mic in your headphones. **Window open / closed** buttons (a change during a take is logged with its time), **room** buttons with icons, **noise type** tick boxes, one-click **30 s / 1 / 3 / 5 / 10 min** recording, **Stop** and **Discard take**. A live camera view whenever a camera is selected, a small 20 Hz-2 kHz spectrum, and *Show details* for dB readouts (A/Z, Leq, Max A, peak) and a spectrogram. *More* holds title, location, notes and a custom length. |
+| **Record** | **Setup** (folds away once set): microphone (devices named by hardware, e.g. "PCM2902 Audio Codec"), channel (left or right: a 2-input interface delivers input 1 as left), headphones output with volume, camera. **Monitor** switch: live peak bar and the mic in your headphones. **Window open / closed** buttons (a change during a take is logged with its time), **room** buttons with icons, **noise type** tick boxes, one-click **30 s / 1 / 3 / 5 / 10 min** or **Until Stop** recording, **Stop** and **Discard take**. A live camera view whenever a camera is selected, with **Autofocus / Focus / Zoom** under it (V4L2 controls, if the camera has them), a small 20 Hz-2 kHz spectrum, and *Show details* for dB readouts (A/Z, Leq, Max A, peak) and a spectrogram. *More* holds title, location, notes and a custom length. |
 | **Analysis** | Long-term spectrum (~0.5 Hz bins) with labelled tonal peaks, 1/3-octave bands unweighted and A-weighted, low-frequency and full spectrograms, level over time with L10/L50/L90, and a tonal peak table. Also: re-analyse against a background take, verify integrity, export a ZIP, open the folder. |
 | **AI evaluation** | Sends a compressed MP3 copy, the measured metrics and your prompt to an audio-input model. Presets cover general identification, construction, bar/music, mechanical hum and traffic, and you can save your own. Structured JSON output gives sources, confidence, time ranges, evidence, tags and next steps. The result is saved and sealed in the run folder. |
 | **Settings** | Runs folder, sample rate, calibration offset and mic response file, OpenRouter key and model, TSA URL, GPG key. |
@@ -23,14 +23,19 @@ and a composed **evidence view** with **C2PA Content Credentials**.
 
 ![Evidence view](docs/screenshots/evidence-view.png)
 
-The **evidence view** (above, layout v1.2) is built after a video take: a 1920x1080 (16:9) video
+The **evidence view** (above, layout v1.3) is built after a video take: a 1920x1080 (16:9) video
 with four labelled panels under a header with the program name and version: **Video** (the
-camera), **Waveform** (last 10 s), **Spectrum** (20 Hz-2 kHz, log frequency, 1 s window, kick-drum
-band shaded) and **Details** (clock, date, time zone, room, window, nuisance type, and the 1 s
+camera, fitted without stretching, so portrait phone clips work), **Bass level** (40-160 Hz, last
+10 s: kick drums show as regular peaks), **Spectrum** (20 Hz-2 kHz, log frequency, last 3 s,
+1/12-octave smoothed, kick-drum band shaded) and **Details** (clock, date, time zone, room, window, nuisance type, and the 1 s
 dBZ / dBA / dBC levels, the C - A gap and the 40-160 Hz band level). The footer carries both
 C2PA manifest IDs (the signed capture and this video). Its audio track is low-passed at 2 kHz
 with a 1 kHz notch for listening, which the footer and the C2PA edit record say; the signed
 capture keeps the unfiltered audio. The layout is versioned with the app.
+
+For any other video (a phone clip, say): `nnrec evidence-view <video> --start-local <ISO time>
+--room ... --windows ... --nuisance ... --sign` renders the same view and, with `--sign`, C2PA-signs it
+with the source file as its parent ingredient.
 
 ## Install (Ubuntu)
 

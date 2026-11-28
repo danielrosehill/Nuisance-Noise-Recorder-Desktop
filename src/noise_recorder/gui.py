@@ -133,6 +133,26 @@ class RecordTab(QWidget):
         dev_form.addRow("Headphones", out_row)
         dev_form.addRow("", self.listen_btn)
         dev_form.addRow("Camera", cam_row)
+        from PySide6.QtWidgets import QSlider
+        self.autofocus = QCheckBox("Autofocus")
+        self.focus = QSlider(Qt.Horizontal)
+        self.zoom = QSlider(Qt.Horizontal)
+        self.focus.setToolTip("Manual focus (untick Autofocus first). Night scenes: autofocus often hunts; set it by eye.")
+        self.zoom.setToolTip("Digital/optical zoom, if the camera has it.")
+        lens = QHBoxLayout()
+        lens.addWidget(QLabel("Camera:"))
+        lens.addWidget(self.autofocus)
+        lens.addWidget(QLabel("Focus"))
+        lens.addWidget(self.focus, 1)
+        lens.addWidget(QLabel("Zoom"))
+        lens.addWidget(self.zoom, 1)
+        self.lens_row = QWidget()
+        self.lens_row.setLayout(lens)
+        self.lens_row.setStyleSheet("QWidget{font-size:13px}")
+        self.autofocus.toggled.connect(self._autofocus_changed)
+        self.focus.valueChanged.connect(lambda v: self._cam_set("focus_absolute", v))
+        self.zoom.valueChanged.connect(lambda v: self._cam_set("zoom_absolute", v))
+        self.camera.currentIndexChanged.connect(lambda *_: self._load_lens())
         dev_box = QGroupBox("1. Microphone and headphones")
         dev_box.setLayout(dev_form)
 
@@ -226,6 +246,13 @@ class RecordTab(QWidget):
             qb.clicked.connect(lambda _=False, s=secs: self.quick_record(s))
             quick.addWidget(qb)
             self.quick_btns.append(qb)
+        free = QPushButton("● Until Stop")
+        free.setMinimumHeight(34)
+        free.setToolTip("Record until you press Stop (no fixed length).")
+        free.setStyleSheet("QPushButton{color:#b3261e;font-weight:bold}")
+        free.clicked.connect(self.free_record)
+        quick.addWidget(free)
+        self.quick_btns.append(free)
         self.progress = QProgressBar()
         self.status = QLabel("Pick the microphone and headphones, turn MONITOR on, set the gain, then Record.")
         self.status.setWordWrap(True)
@@ -314,6 +341,7 @@ class RecordTab(QWidget):
         self.vcap = None
         right = QVBoxLayout()
         right.addWidget(self.cam_view, 5)
+        right.addWidget(self.lens_row)
         right.addWidget(self.spec, 2)
         self.spec.setXRange(np.log10(20), np.log10(2000), padding=0)
         self.spec.setTitle("Live spectrum (20 Hz - 2 kHz)")
@@ -353,6 +381,7 @@ class RecordTab(QWidget):
         self.frame_timer.timeout.connect(self._show_frame)
         self.frame_timer.start(120)
         QTimer.singleShot(300, self._start_preview)
+        QTimer.singleShot(400, self._load_lens)
         self.load_devices()
         self.apply_cfg()
 
@@ -439,6 +468,37 @@ class RecordTab(QWidget):
             self._style_monitor(False)
             self.level_bar.setValue(-60)
             self.status.setText("Idle.")
+
+    def _load_lens(self):
+        cam = self.camera.currentData()
+        ctl = video.controls(cam) if cam else {}
+        self.lens_row.setVisible(bool(ctl))
+        for w in (self.autofocus, self.focus, self.zoom):
+            w.blockSignals(True)
+        af = ctl.get("focus_automatic_continuous")
+        self.autofocus.setEnabled(af is not None)
+        self.autofocus.setChecked(bool(af and af.get("value")))
+        for slider, name in ((self.focus, "focus_absolute"), (self.zoom, "zoom_absolute")):
+            c = ctl.get(name)
+            slider.setEnabled(c is not None)
+            if c:
+                slider.setRange(c.get("min", 0), c.get("max", 0))
+                slider.setSingleStep(c.get("step", 1))
+                slider.setValue(c.get("value", c.get("default", 0)))
+        self.focus.setEnabled(self.focus.isEnabled() and not self.autofocus.isChecked())
+        for w in (self.autofocus, self.focus, self.zoom):
+            w.blockSignals(False)
+
+    def _autofocus_changed(self, on):
+        self._cam_set("focus_automatic_continuous", 1 if on else 0)
+        self.focus.setEnabled(not on)
+        if not on:
+            self._cam_set("focus_absolute", self.focus.value())
+
+    def _cam_set(self, name, value):
+        cam = self.camera.currentData()
+        if cam:
+            video.set_control(cam, name, value)
 
     def _start_preview(self):
         self._stop_preview()
@@ -579,7 +639,12 @@ class RecordTab(QWidget):
         for b in self.quick_btns:
             b.setEnabled(on)
 
-    def start_recording(self):
+    def free_record(self):
+        if self.rec is not None and self.rec.path is not None:
+            return
+        self.start_recording(free=True)
+
+    def start_recording(self, free: bool = False):
         self._stop_preview()
         if self.rec and self.rec.path is None:
             self.monitor_btn.blockSignals(True)
@@ -592,13 +657,14 @@ class RecordTab(QWidget):
         cfg = self.win.cfg
         try:
             self.run_dir = runs.new_run_dir(Path(cfg["runs_dir"]), self.title.text())
-            self._open(self.run_dir / "audio.wav", float(self.duration.value()),
+            self.free_take = free
+            self._open(self.run_dir / "audio.wav", None if free else float(self.duration.value()),
                        runs.wav_tags(self.title.text(), datetime.now(timezone.utc)))
             self.vcap = None
             cam = self.camera.currentData()
             if cam:
                 self.vcap = video.VideoCapture(cam, self.run_dir / "video.mov", self.rec._source_name(),
-                                               self.rec.input_channel, float(self.duration.value()))
+                                               self.rec.input_channel, None if free else float(self.duration.value()))
                 self.vcap.start()
                 self.vcap_camera = self.camera.currentText()
         except Exception as e:
@@ -611,7 +677,7 @@ class RecordTab(QWidget):
         self.monitor_btn.setStyleSheet("QPushButton{background:#b3261e;color:white;font-size:15px;font-weight:bold}")
         self.stop_btn.setEnabled(True)
         self.discard_btn.setEnabled(True)
-        self.progress.setRange(0, self.duration.value())
+        self.progress.setRange(0, 0 if free else self.duration.value())  # free take: busy bar
         self.status.setText(f"Recording to {self.run_dir} at {self.rec.samplerate} Hz. Keep still and quiet.")
 
     def discard_recording(self):
@@ -630,6 +696,7 @@ class RecordTab(QWidget):
         import shutil
         shutil.rmtree(run_dir, ignore_errors=True)
         self.stop_btn.setEnabled(False)
+        self.stop_btn.setText("■ Stop")
         self.discard_btn.setEnabled(False)
         self.record_btn.setEnabled(True)
         self._set_quick(True)
@@ -747,6 +814,8 @@ class RecordTab(QWidget):
 
         if rec.path is not None:
             self.progress.setValue(int(rec.elapsed()))
+            m, s = divmod(int(rec.elapsed()), 60)
+            self.stop_btn.setText(f"■ Stop   {m}:{s:02d}")
             if rec.finished:
                 self._finish()
 

@@ -1,5 +1,5 @@
 """Nuisance Noise Recorder: record, analyse, evaluate and seal nuisance-noise samples."""
 
-__version__ = "1.2"
+__version__ = "1.3"
 APP_NAME = "Nuisance Noise Recorder"
 APP_ID = "nuisance-noise-recorder"

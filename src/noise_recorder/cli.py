@@ -70,6 +70,34 @@ def cmd_analyse(a):
     _print({"out": str(out), "summary": analysis.summary_text(res.result).splitlines()})
 
 
+def cmd_evidence_view(a):
+    """Evidence view for any video (e.g. a phone clip): render, then optionally C2PA-sign."""
+    import hashlib
+    from datetime import datetime
+    from . import evidence_view
+    cfg = config.load()
+    src = Path(a.video).resolve()
+    out_dir = Path(a.out or src.parent)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    start = datetime.fromisoformat(a.start_local) if a.start_local else datetime.fromtimestamp(src.stat().st_mtime).astimezone()
+    meta = {"start_local": start.isoformat(), "start_utc": start.astimezone().isoformat(), "room": a.room,
+            "windows": a.windows, "nuisance_types": [s.strip() for s in a.nuisance.split(",") if s.strip()],
+            "location": a.location, "window_events": []}
+    if a.timezone:
+        meta["timezone_iana"] = a.timezone
+    h = hashlib.sha256(src.read_bytes()).hexdigest()
+    parent_id = evidence_view._manifest_id(src)
+    child = evidence_view.new_child_id() if a.sign else None
+    label = f"source {src.name} (SHA-256 {h[:16]}...)"
+    view = out_dir / (src.stem + ".evidence-view.mp4")
+    evidence_view.build(out_dir, meta, cfg, child, parent_id, video_src=src, source_label=label, out=view)
+    res = {"view": str(view), "source": str(src), "source_sha256": h}
+    if a.sign:
+        res |= evidence_view.sign(out_dir, meta, cfg, child, src=view, parent=src)
+        res["view"] = str(view.with_name(view.stem + ".c2pa.mp4"))
+    _print(res)
+
+
 def cmd_verify(a):
     from . import manifest
     rep = manifest.verify(Path(a.run_dir))
@@ -133,6 +161,17 @@ def main(argv=None):
     an.add_argument("--out")
     an.set_defaults(fn=cmd_analyse)
 
+    ev = sub.add_parser("evidence-view", help="render (and optionally C2PA-sign) an evidence view for any video")
+    ev.add_argument("video")
+    ev.add_argument("--start-local", help="recording start, ISO 8601 with offset (default: file mtime)")
+    ev.add_argument("--timezone", help="IANA zone for the caption, e.g. Asia/Jerusalem")
+    ev.add_argument("--room", default="")
+    ev.add_argument("--windows", default="", help="open / closed")
+    ev.add_argument("--nuisance", default="", help="comma-separated noise types")
+    ev.add_argument("--location", default="")
+    ev.add_argument("--out", help="output folder (default: next to the video)")
+    ev.add_argument("--sign", action="store_true", help="C2PA-sign the view with the source as its parent ingredient")
+    ev.set_defaults(fn=cmd_evidence_view)
     v = sub.add_parser("verify", help="re-hash a run and check its timestamp and signature")
     v.add_argument("run_dir")
     v.set_defaults(fn=cmd_verify)

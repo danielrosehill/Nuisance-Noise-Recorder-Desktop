@@ -78,6 +78,26 @@ def list_cameras() -> list[dict]:
     return out
 
 
+def controls(device: str) -> dict:
+    """Focus and zoom controls the camera offers (via v4l2-ctl), e.g. {'focus_absolute': {...}}."""
+    if not shutil.which("v4l2-ctl"):
+        return {}
+    out = subprocess.run(["v4l2-ctl", "-d", device, "--list-ctrls"], capture_output=True, text=True).stdout
+    res = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if not parts or parts[0] not in ("focus_absolute", "focus_automatic_continuous", "zoom_absolute"):
+            continue
+        kv = dict(p.split("=", 1) for p in parts if "=" in p)
+        res[parts[0]] = {k: int(v) for k, v in kv.items() if k in ("min", "max", "step", "default", "value")
+                         and v.lstrip("-").isdigit()}
+    return res
+
+
+def set_control(device: str, name: str, value: int) -> None:
+    subprocess.run(["v4l2-ctl", "-d", device, "-c", f"{name}={int(value)}"], capture_output=True, timeout=5)
+
+
 def snapshot(device: str, dest: Path) -> Path:
     """One frame from the camera as JPEG, to check framing before recording."""
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "v4l2", "-i", device, "-frames:v", "1",

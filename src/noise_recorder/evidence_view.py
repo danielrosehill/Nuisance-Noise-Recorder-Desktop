@@ -36,7 +36,7 @@ import numpy as np
 
 W, H, FPS = 1920, 1080, 5
 AUDIO_FILTER = "lowpass=f=2000:poles=2,lowpass=f=2000:poles=2,bandreject=f=1000:width_type=q:w=8"
-AUDIO_NOTE = "Audio in this view: low-pass 2 kHz + 1 kHz notch (hiss removed); signed capture is unfiltered"
+AUDIO_NOTE = "Audio in this view: low-pass 2 kHz + 1 kHz notch (hiss removed); the source video keeps the unfiltered audio"
 
 # Panel rectangles in pixels (x, y, w, h), origin top-left.
 HEADER_H, FOOTER_H, PAD = 56, 44, 16
@@ -73,9 +73,7 @@ def parent_id(run_dir: Path) -> str | None:
     """Active manifest ID of the signed capture, e.g. urn:c2pa:..."""
     import c2pa
     p = Path(run_dir) / "video.c2pa.mov"
-    if not p.exists():
-        return None
-    return json.loads(c2pa.Reader(str(p)).json()).get("active_manifest")
+    return _manifest_id(p) if p.exists() else None
 
 
 def _weights(f: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -101,7 +99,7 @@ def _db(p: float) -> float:
 
 
 def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, parent: str | None = None,
-          video_src: Path | None = None) -> Path:
+          video_src: Path | None = None, source_label: str | None = None, out: Path | None = None) -> Path:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -110,7 +108,7 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
 
     run_dir = Path(run_dir)
     src = Path(video_src) if video_src else run_dir / "video.mov"
-    out = run_dir / "evidence-view.mp4"
+    out = Path(out) if out else run_dir / "evidence-view.mp4"
     x, sr = _audio(src)
     dur = len(x) / sr
     off = cfg.get("calibration_offset_db")
@@ -144,8 +142,9 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
     fig.text(1 - PAD / W, 1 - (HEADER_H / 2) / H, "Evidence view", fontsize=20, va="center", ha="right",
              color="#c8d0d8")
     fig.patches.append(plt.Rectangle((0, 0), 1, FOOTER_H / H, transform=fig.transFigure, color="#0b3d1e", zorder=0))
-    ids = (f"capture {parent}  →  this video {child_id}" if parent and child_id
-           else f"this video {child_id}" if child_id else "not signed")
+    origin = f"capture {parent}" if parent else (source_label or "")
+    ids = (f"{origin}  →  this video {child_id}" if origin and child_id
+           else f"this video {child_id}" if child_id else (origin or "not signed"))
     fig.text(PAD / W, (FOOTER_H * 0.68) / H, f"✓ C2PA Content Credentials   {ids}", fontsize=13, va="center")
     fig.text(PAD / W, (FOOTER_H * 0.26) / H, AUDIO_NOTE, fontsize=11, va="center", color="#b7d8c2")
 
@@ -156,22 +155,30 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
                                      transform=fig.transFigure, color="#000000", zorder=0))
 
     # WAVEFORM panel
-    panel_title(WAVE, "WAVEFORM  (last 10 s)")
+    panel_title(WAVE, "BASS LEVEL  40-160 Hz  (last 10 s; kicks = regular peaks)")
+    from scipy.signal import butter, sosfiltfilt
+    xb = sosfiltfilt(butter(4, [40, 160], btype="band", fs=sr, output="sos"), x).astype(np.float32)
     axw = fig.add_axes(rect(WAVE))
     axw.set_facecolor("#0d1117")
     win_s = 10.0
     nwave = 1000
-    (wline,) = axw.plot(np.linspace(-win_s, 0, nwave), np.zeros(nwave), color="#4fc3f7", lw=1)
+    nwave = int(win_s / 0.025)
+    tx = np.linspace(-win_s, 0, nwave)
+    (wline,) = axw.plot(tx, np.full(nwave, -200.0), color="#4fc3f7", lw=1.5)
+    wfill = [axw.fill_between(tx, -200, -200, color="#4fc3f7", alpha=0.25)]
     axw.set_xlim(-win_s, 0)
-    peak = float(np.max(np.abs(x))) or 1.0
-    axw.set_ylim(-peak * 1.05, peak * 1.05)
+    hop = int(sr * 0.025)  # 25 ms bass-band RMS, in dB
+    nb = len(xb) // hop
+    benv = 10 * np.log10(np.mean(xb[: nb * hop].reshape(nb, hop) ** 2, axis=1) + 1e-20) + cal
+    blo, bhi = np.percentile(benv, 2) - 3, np.max(benv) + 3
+    axw.set_ylim(blo, bhi)
     axw.set_xlabel("seconds before now", fontsize=12)
-    axw.set_yticks([])
+    axw.set_ylabel(f"bass level ({unit.split(' ')[0]})", fontsize=12)
     axw.tick_params(labelsize=12)
     axw.grid(alpha=0.2)
 
     # SPECTRUM panel
-    panel_title(SPEC, "SPECTRUM  20 Hz - 2 kHz  (1 s window, log frequency)")
+    panel_title(SPEC, "SPECTRUM  20 Hz - 2 kHz  (last 3 s, 1/12-octave smoothed)")
     axs = fig.add_axes(rect(SPEC))
     axs.set_facecolor("#0d1117")
     nfft = sr  # 1 s window, 1 Hz bins
@@ -179,7 +186,25 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
     band = (freqs >= 20) & (freqs <= 2000)
     hann = np.hanning(nfft).astype(np.float32)
     norm = (hann ** 2).sum() * sr
-    (sline,) = axs.semilogx(freqs[band], np.full(band.sum(), -120.0), color="#4fc3f7", lw=1.2)
+    grid = np.geomspace(20, 2000, 400)
+    lo_i = np.searchsorted(freqs, grid * 2 ** (-1 / 24))
+    hi_i = np.maximum(np.searchsorted(freqs, grid * 2 ** (1 / 24)), lo_i + 1)
+
+    def smooth(P):  # 1/12-octave average on the log grid
+        c = np.concatenate([[0.0], np.cumsum(P)])
+        return (c[hi_i] - c[lo_i]) / (hi_i - lo_i)
+
+    def spectrum(t_end):  # mean power per Hz over the last 3 s (1 s windows, 50 % overlap)
+        acc, n = 0.0, 0
+        for k in range(5):
+            e = t_end - k * 0.5
+            s = x[max(0, int((e - 1) * sr)):max(0, int(e * sr))][-nfft:]
+            if len(s) == nfft:
+                acc = acc + np.abs(np.fft.rfft(s * hann)) ** 2 * 2 / norm
+                n += 1
+        return acc / n if n else np.full(len(freqs), 1e-20)
+
+    (sline,) = axs.semilogx(grid, np.full(len(grid), -120.0), color="#4fc3f7", lw=2)
     axs.axvspan(40, 160, color="#ffb74d", alpha=0.12)
     axs.set_xlim(20, 2000)
     axs.set_xticks([20, 50, 100, 200, 500, 1000, 2000])
@@ -188,14 +213,11 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
     axs.set_ylabel(f"level ({unit.split(' ')[0]} per Hz)", fontsize=12)
     axs.grid(alpha=0.25, which="both")
     # y-range from the whole take so it does not jump around
-    specs = []
-    for t in np.linspace(1, dur, min(30, max(2, int(dur)))):
-        seg = x[max(0, int((t - 1) * sr)):int(t * sr)][-nfft:]
-        if len(seg) == nfft:
-            specs.append(10 * np.log10(np.abs(np.fft.rfft(seg * hann)) ** 2 * 2 / norm + 1e-20)[band] + cal)
+    specs = [10 * np.log10(smooth(spectrum(t)) + 1e-20) + cal
+             for t in np.linspace(min(3, dur), dur, min(30, max(2, int(dur))))]
     if specs:
         allv = np.concatenate(specs)
-        axs.set_ylim(np.percentile(allv, 1) - 5, np.max(allv) + 5)
+        axs.set_ylim(np.percentile(allv, 1) - 3, np.max(allv) + 3)
 
     # DETAILS panel (text)
     panel_title(INFO, "DETAILS")
@@ -205,9 +227,9 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
     t_clock = fig.text(fx(20), fy(50), "", fontsize=50, weight="bold", va="center")
     t_date = fig.text(fx(420), fy(36), "", fontsize=22, va="center")
     fig.text(fx(420), fy(70), f"{zone}, {offset}", fontsize=18, va="center", color="#c8d0d8")
-    rows = [("Room", meta.get("room") or "-"),
-            ("Window", (meta.get("windows") or "-").capitalize()),
-            ("Nuisance", " / ".join(meta.get("nuisance_types") or []) or "-")]
+    rows = [("Room", meta.get("room") or "not recorded"),
+            ("Window", (meta.get("windows") or "not recorded").capitalize()),
+            ("Nuisance", " / ".join(meta.get("nuisance_types") or []) or "not recorded")]
     if meta.get("location"):
         rows.append(("Location", meta["location"]))
     y = 128
@@ -217,13 +239,17 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
         y += 34
     t_events = fig.text(fx(20), fy(y), "", fontsize=15, color="#ffcc80", va="center")
     y += 44
-    labels = ["dBZ", "dBA", "dBC", "C - A", "40-160 Hz"]
+    labels = ["dBZ (flat)", "dBA", "dBC", "C - A gap", "40-160 Hz"]
     colx = [20, 190, 360, 530, 700]
     for lx, lab in zip(colx, labels):
         fig.text(fx(lx), fy(y), lab, fontsize=15, color="#9fc5ff", va="center")
     t_vals = [fig.text(fx(lx), fy(y + 40), "", fontsize=28, weight="bold", va="center") for lx in colx]
-    fig.text(fx(20), fy(y + 80), f"1 s levels, {unit}. C - A above about 10 dB points to a low-frequency problem.",
-             fontsize=12, color="#c8d0d8", va="center")
+    note = ("Levels over the last 1 s. Relative, not calibrated (dBFS: 0 = the loudest\nthe recorder can take, so "
+            "values are negative). Compare them within this video.\ndBC keeps the bass, dBA discounts it: a C - A gap "
+            "above about 10 dB points\nto low-frequency noise.") if off is None else (
+            "Levels over the last 1 s, dB SPL (calibrated). dBC keeps the bass, dBA discounts it: a C - A gap above "
+            "about 10 dB points to low-frequency noise.")
+    fig.text(fx(20), fy(y + 110), note, fontsize=12, color="#c8d0d8", va="center", linespacing=1.35)
 
     # per-frame metrics
     wa, wc = _weights(freqs)
@@ -238,7 +264,8 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
         cam_w = int(round(cam_h * 16 / 9 / 2) * 2)
     cam_x = vx + (vw - cam_w) // 2
     cam_y = vy + TITLE_H + (vh - TITLE_H - cam_h) // 2
-    fc = (f"[1:v]fps=25,format=yuv420p[bg];[0:v]scale={cam_w}:{cam_h},setsar=1[cam];"
+    fc = (f"[1:v]fps=25,format=yuv420p[bg];[0:v]scale={cam_w}:{cam_h}:force_original_aspect_ratio=decrease,"
+          f"pad={cam_w}:{cam_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[cam];"
           f"[bg][cam]overlay={cam_x}:{cam_y}:shortest=1[v];[0:a]{AUDIO_FILTER}[a]")
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src),
            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
@@ -255,23 +282,22 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
             t_date.set_text(now.strftime("%d %b %Y"))
             past = [e for e in events if e.get("t_s", 0) <= t]
             t_events.set_text(f"Window changed: {past[-1]['windows']} at {past[-1]['t_s']:.0f} s" if past else "")
-            # waveform: last 10 s
-            a0 = int((t - win_s) * sr)
-            seg = np.zeros(int(win_s * sr), dtype=np.float32)
-            lo = max(0, a0)
-            chunk = x[lo:int(t * sr)][-len(seg):]
+            # bass level: last 10 s
+            e1 = int(t / 0.025)
+            seg = np.full(nwave, np.nan)
+            chunk = benv[max(0, e1 - nwave):e1]
             if len(chunk):
                 seg[-len(chunk):] = chunk
-            step = len(seg) // nwave
-            env = np.abs(seg[: step * nwave]).reshape(nwave, step).max(axis=1)
-            wline.set_ydata(env * np.where(np.arange(nwave) % 2, 1, -1))
+            wline.set_ydata(seg)
+            wfill[0].remove()
+            wfill[0] = axw.fill_between(tx, blo, np.nan_to_num(seg, nan=blo), color="#4fc3f7", alpha=0.25)
             # spectrum and levels over the last 1 s
             s1 = x[max(0, int((t - 1) * sr)):int(t * sr)] if t > 0 else x[:0]
             s1 = s1[-nfft:]
             if len(s1) < nfft:
                 s1 = np.concatenate([np.zeros(nfft - len(s1), dtype=np.float32), s1])
             P = np.abs(np.fft.rfft(s1 * hann)) ** 2 * 2 / norm  # power per Hz
-            sline.set_ydata(10 * np.log10(P[band] + 1e-20) + cal)
+            sline.set_ydata(10 * np.log10(smooth(spectrum(t)) + 1e-20) + cal)
             z = _db(P.sum()) + cal
             a = _db((P * wa).sum()) + cal
             c = _db((P * wc).sum()) + cal
@@ -291,14 +317,17 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
     return out
 
 
-def sign(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None) -> dict:
-    """C2PA-sign evidence-view.mp4 as an edit of the signed capture."""
+def sign(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None,
+         src: Path | None = None, dst: Path | None = None, parent: Path | None = None) -> dict:
+    """C2PA-sign the evidence view as an edit of its source (the signed capture, or any source video)."""
     import c2pa
 
     from . import __version__, c2pa_sign
 
     run_dir = Path(run_dir)
-    src, dst, parent = run_dir / "evidence-view.mp4", run_dir / "evidence-view.c2pa.mp4", run_dir / "video.c2pa.mov"
+    src = Path(src) if src else run_dir / "evidence-view.mp4"
+    dst = Path(dst) if dst else src.with_name(src.stem + ".c2pa.mp4")
+    parent = Path(parent) if parent else run_dir / "video.c2pa.mov"
     keys = c2pa_sign.ensure_keys(cfg.get("operator", ""))
     manifest = {
         **({"label": child_id} if child_id else {}),  # the ID printed in the video's C2PA strip
@@ -327,7 +356,7 @@ def sign(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None) -> d
         with open(parent, "rb") as p:
             builder.add_ingredient(json.dumps({"title": parent.name, "relationship": "parentOf",
                                                "instance_id": "capture", "label": "capture"}),
-                                   "video/quicktime", p)
+                                   {".mov": "video/quicktime", ".mp4": "video/mp4"}.get(parent.suffix.lower(), "video/mp4"), p)
     with open(src, "rb") as s, open(dst, "w+b") as d:
         builder.sign(signer, "video/mp4", s, d)
     src.unlink()  # keep only the signed evidence view
@@ -335,5 +364,14 @@ def sign(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None) -> d
     active = json.loads(c2pa.Reader(str(dst)).json()).get("active_manifest")
     res["manifest_id"] = active
     res["manifest_id_matches_overlay"] = (active == child_id) if child_id else None
-    res["parent_manifest_id"] = parent_id(run_dir)
+    res["parent_manifest_id"] = _manifest_id(parent) if parent.exists() else None
+    res["parent_file"] = parent.name
     return res
+
+
+def _manifest_id(path: Path) -> str | None:
+    import c2pa
+    try:
+        return json.loads(c2pa.Reader(str(path)).json()).get("active_manifest")
+    except Exception:  # not a C2PA file
+        return None
