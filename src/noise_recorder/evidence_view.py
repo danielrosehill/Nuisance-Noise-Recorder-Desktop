@@ -139,7 +139,7 @@ def build(run_dir: Path, meta: dict, cfg: dict, child_id: str | None = None, par
                                      color="#161b22", zorder=0))
     fig.text(PAD / W, 1 - (HEADER_H / 2) / H, f"Nuisance Noise Recorder v{__version__}", fontsize=22,
              weight="bold", va="center")
-    fig.text(1 - PAD / W, 1 - (HEADER_H / 2) / H, "Evidence view", fontsize=20, va="center", ha="right",
+    fig.text(1 - PAD / W, 1 - (HEADER_H / 2) / H, "Noise recording", fontsize=20, va="center", ha="right",
              color="#c8d0d8")
     fig.patches.append(plt.Rectangle((0, 0), 1, FOOTER_H / H, transform=fig.transFigure, color="#0b3d1e", zorder=0))
     origin = f"capture {parent}" if parent else (source_label or "")
