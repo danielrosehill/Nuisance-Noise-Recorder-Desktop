@@ -23,10 +23,14 @@ and a composed **evidence view** with **C2PA Content Credentials**.
 
 ![Evidence view](docs/screenshots/evidence-view.png)
 
-The **evidence view** (above) is built after a video take: the camera with the time, date
-and time zone, room, window state and noise type; a scrolling 20-500 Hz spectrogram and
-the level from the take's own audio; and a strip with both C2PA manifest IDs (the signed
-capture and this video).
+The **evidence view** (above, layout v1.2) is built after a video take: a 1920x1080 (16:9) video
+with four labelled panels under a header with the program name and version: **Video** (the
+camera), **Waveform** (last 10 s), **Spectrum** (20 Hz-2 kHz, log frequency, 1 s window, kick-drum
+band shaded) and **Details** (clock, date, time zone, room, window, nuisance type, and the 1 s
+dBZ / dBA / dBC levels, the C - A gap and the 40-160 Hz band level). The footer carries both
+C2PA manifest IDs (the signed capture and this video). Its audio track is low-passed at 2 kHz
+with a 1 kHz notch for listening, which the footer and the C2PA edit record say; the signed
+capture keeps the unfiltered audio. The layout is versioned with the app.
 
 ## Install (Ubuntu)
 

@@ -1,6 +1,6 @@
 [project]
 name = "nuisance-noise-recorder"
-version = "1.1"
+version = "1.2"
 description = "Record nuisance-noise samples from an external mic, analyse them, ask an audio model about them, and seal each run with a hashed, timestamped manifest."
 readme = "README.md"
 license = "MIT"
