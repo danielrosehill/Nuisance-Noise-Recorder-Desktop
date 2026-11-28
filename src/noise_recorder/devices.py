@@ -11,13 +11,18 @@ from pathlib import Path
 import sounddevice as sd
 
 
+_ALIASES = {"pipewire", "pulse", "default", "Default Source", "Default Sink", "sysdefault", "hdmi"}
+
+
 def list_inputs() -> list[dict]:
-    """Input devices; output monitors (loopbacks of speakers) are left out."""
+    """Input devices: named sound-server sources first, then direct ALSA hw devices.
+    Output monitors (loopbacks of speakers) and generic aliases are left out."""
     hostapis = sd.query_hostapis()
     labels = _source_labels()
     out = []
     for i, d in enumerate(sd.query_devices()):
-        if d["max_input_channels"] > 0 and not d["name"].endswith(".monitor"):
+        if (d["max_input_channels"] > 0 and not d["name"].endswith(".monitor")
+                and d["name"] not in _ALIASES):
             out.append({
                 "index": i,
                 "name": d["name"],
@@ -26,14 +31,38 @@ def list_inputs() -> list[dict]:
                 "max_input_channels": d["max_input_channels"],
                 "default_samplerate": d["default_samplerate"],
             })
+    out.sort(key=lambda d: d["hostapi"] != "PulseAudio")
+    return out
+
+
+def list_outputs() -> list[dict]:
+    """Output devices for headphone monitoring, named sound-server sinks first."""
+    hostapis = sd.query_hostapis()
+    labels = _sink_labels()
+    out = []
+    for i, d in enumerate(sd.query_devices()):
+        if d["max_output_channels"] > 0 and d["name"] not in _ALIASES:
+            out.append({"index": i, "name": d["name"], "label": labels.get(d["name"], d["name"]),
+                        "hostapi": hostapis[d["hostapi"]]["name"]})
+    out.sort(key=lambda d: d["hostapi"] != "PulseAudio")
     return out
 
 
 def find(name: str) -> int | None:
-    """Device index by exact name, or None for the system default."""
+    """Input device index by exact name, or None for the system default."""
     if not name:
         return None
     for d in list_inputs():
+        if d["name"] == name:
+            return d["index"]
+    return None
+
+
+def find_output(name: str) -> int | None:
+    """Output device index by exact name, or None for the system default."""
+    if not name:
+        return None
+    for d in list_outputs():
         if d["name"] == name:
             return d["index"]
     return None
@@ -124,6 +153,15 @@ def _pactl_source(name: str) -> dict | None:
     except (json.JSONDecodeError, KeyError):
         return None
     return None
+
+
+def _sink_labels() -> dict:
+    """PipeWire sink name -> readable label, e.g. 'USB Audio CODEC Analog Stereo'."""
+    out = _run(["pactl", "-f", "json", "list", "sinks"]) if shutil.which("pactl") else None
+    try:
+        return {s["name"]: s.get("description") or s["name"] for s in json.loads(out or "[]")}
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return {}
 
 
 def _source_labels() -> dict:

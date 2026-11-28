@@ -2,7 +2,8 @@
 
 The callback only copies blocks into a queue; a writer thread puts them on disk, so
 the GUI never touches the audio thread. Monitor mode (path=None) feeds the meters
-without writing anything.
+without writing anything. Listen (set_listen) plays the input to an output device for
+headphone monitoring through the computer; it never touches what is written to disk.
 """
 
 from __future__ import annotations
@@ -32,10 +33,14 @@ class CaptureStats:
 class Recorder:
     def __init__(self, device: int | None, samplerate: int, channels: int = 1,
                  path: Path | None = None, duration_s: float | None = None,
-                 wav_tags: dict | None = None, live_seconds: float = 4.0):
+                 wav_tags: dict | None = None, live_seconds: float = 4.0,
+                 input_channel: int | None = None):
+        """input_channel: 0-based channel of a multi-channel input to keep (e.g. 0 = input 1
+        of a 2-input interface with one mic). None keeps `channels` channels as delivered."""
         self.device = device
+        self.input_channel = input_channel
         self.requested_samplerate = samplerate
-        self.channels = channels
+        self.channels = 1 if input_channel is not None else channels
         self.path = path
         self.duration_s = duration_s
         self.wav_tags = wav_tags or {}
@@ -53,10 +58,17 @@ class Recorder:
         self._writer: threading.Thread | None = None
         self._done = threading.Event()
         self._target_frames: int | None = None
+        # Headphone monitoring through the computer (software playthrough).
+        self._out: sd.OutputStream | None = None
+        self._play = np.zeros(0, dtype=np.float32)
+        self._play_lock = threading.Lock()
+        self.listen_gain = 1.0
+        self.listening = False
 
     # ---- lifecycle -------------------------------------------------------------
     def _open_stream(self, rate: int) -> sd.InputStream:
-        return sd.InputStream(device=self.device, samplerate=rate, channels=self.channels,
+        n = self.channels if self.input_channel is None else max(2, self.input_channel + 1)
+        return sd.InputStream(device=self.device, samplerate=rate, channels=n,
                               dtype="float32", callback=self._callback, blocksize=0)
 
     def start(self) -> None:
@@ -78,7 +90,36 @@ class Recorder:
         self.start_monotonic = time.monotonic()
         self._stream.start()
 
+    # ---- listen (software monitoring) -------------------------------------------
+    def set_listen(self, on: bool, device: int | None = None) -> None:
+        """Play the input to an output device (default: system default output)."""
+        if on and self._out is None:
+            with self._play_lock:
+                self._play = np.zeros(0, dtype=np.float32)
+            self._out = sd.OutputStream(device=device, samplerate=self.samplerate, channels=2,
+                                        dtype="float32", callback=self._out_callback,
+                                        blocksize=0, latency="low")
+            self._out.start()
+        elif not on and self._out is not None:
+            try:
+                self._out.stop()
+                self._out.close()
+            except sd.PortAudioError:
+                pass
+            self._out = None
+        self.listening = self._out is not None
+
+    def _out_callback(self, outdata, frames, time_info, status):
+        with self._play_lock:
+            n = min(frames, len(self._play))
+            chunk = self._play[:n]
+            self._play = self._play[n:]
+        outdata[:n, 0] = chunk * self.listen_gain
+        outdata[:n, 1] = outdata[:n, 0]
+        outdata[n:] = 0
+
     def stop(self) -> None:
+        self.set_listen(False)
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -112,7 +153,7 @@ class Recorder:
             self.stats.overflows += 1
             if len(self.stats.status_messages) < 50:
                 self.stats.status_messages.append(str(status))
-        block = indata.copy()
+        block = indata.copy() if self.input_channel is None else indata[:, [self.input_channel]].copy()
         if self._target_frames is not None:
             remaining = self._target_frames - self.stats.frames
             if remaining <= 0:
@@ -132,6 +173,11 @@ class Recorder:
             else:
                 self._live = np.roll(self._live, -n)
                 self._live[-n:] = mono
+        if self._out is not None:
+            with self._play_lock:
+                # Keep at most ~150 ms queued so monitoring latency stays low.
+                cap = int(self.samplerate * 0.15)
+                self._play = np.concatenate([self._play, mono.astype(np.float32)])[-cap:]
         if self.path is not None:
             self._q.put(block)
         if self._target_frames is not None and st.frames >= self._target_frames:

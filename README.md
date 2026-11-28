@@ -10,7 +10,7 @@ was not altered.
 
 | Tab | What it does |
 |---|---|
-| **Record** | Mic picker, duration, title/location/windows/notes. *Monitor* checks levels without saving; *Record* captures 24-bit WAV. Live log-frequency spectrum with peak hold, a scrolling spectrogram (0-500 Hz / 2 k / 8 k / full), and fast A- and Z-weighted level, running Leq, Max A, peak and a clipping warning. |
+| **Record** | Three steps. **1. Microphone and headphones:** record-from device (named sound-server sources first), input channel (*Input 1 only* for one mic on a 2-input interface), listen-through output and a *Listen* toggle with volume, for headphone monitoring through the computer. **2. Set the gain:** *Check levels* shows a colour-coded peak bar without saving. **3. Describe and record:** title, room (editable, remembered), windows/doors, location, noise-type tick boxes (bar/music, construction, traffic, mechanical hum, neighbours, animals, aircraft, other), free notes, duration. *Record* captures 24-bit WAV. Live log-frequency spectrum with peak hold, a scrolling spectrogram (0-500 Hz / 2 k / 8 k / full), and fast A- and Z-weighted level, running Leq, Max A, peak and a clipping warning. |
 | **Analysis** | Long-term spectrum (~0.5 Hz bins) with labelled tonal peaks, 1/3-octave bands unweighted and A-weighted, low-frequency and full spectrograms, level over time with L10/L50/L90, and a tonal peak table. Also: re-analyse against a background take, verify integrity, export a ZIP, open the folder. |
 | **AI evaluation** | Sends a compressed MP3 copy, the measured metrics and your prompt to an audio-input model. Presets cover general identification, construction, bar/music, mechanical hum and traffic, and you can save your own. Structured JSON output gives sources, confidence, time ranges, evidence, tags and next steps. The result is saved and sealed in the run folder. |
 | **Settings** | Runs folder, sample rate, calibration offset and mic response file, OpenRouter key and model, TSA URL, GPG key. |
@@ -46,12 +46,24 @@ The seal is never rewritten; later work is added as addenda that pin the manifes
 See [docs/integrity.md](docs/integrity.md) for the model, how to verify with only
 `sha256sum` and `openssl`, and what it does and does not prove.
 
+### Folder contract (for scripts and agent skills)
+
+The base folder is set in **Settings → Runs folder** (`runs_dir` in
+`~/.config/nuisance-noise-recorder/config.json`; default `~/Noise-Recordings`). Every
+recording is one folder, `<runs_dir>/<UTC start, YYYY-MM-DDTHH-MM-SSZ>_<title slug>/`, holding
+the files above. Tooling should find recordings by listing that folder and reading each
+`recording.json`. These keys are stable: `title`, `room`, `windows`, `location`, `notes`,
+`nuisance_types` (list of strings), `start_utc`, `start_local`, `end_utc`, `duration_s`,
+`sample_rate_hz`, `channels`, `input_channel` (1-based, or null for a mix), `device`.
+Check integrity with `nnrec verify <run-dir>` before uploading anywhere.
+
 ## CLI (JSON output, for scripts and agents)
 
 ```bash
 nnrec                                   # GUI
 nnrec devices                           # input devices with PortAudio indexes
-nnrec record --seconds 60 --device 15 --title "bar music" --windows closed --notes "..."
+nnrec record --seconds 60 --device 15 --input-channel 1 --title "bar music" --room Bedroom \
+  --windows closed --nuisance "Bar / amplified music" --notes "..."
 nnrec analyse <run-dir|file.wav> [--background <run-dir|wav>]
 nnrec ai <run-dir> [--preset "Bar / amplified music / crowd"] [--prompt "..."] [--model google/gemini-3.8-flash]
 nnrec verify <run-dir>                  # exit 0 = intact
@@ -59,6 +71,11 @@ nnrec export <run-dir> [--dest x.zip]
 ```
 
 ## Notes
+
+- **Monitoring.** If your interface has a direct-monitor switch, use it: zero latency, and
+  leave *Listen* off or you will hear the mic twice. *Listen* is for interfaces without one.
+  It plays the selected input to the chosen output with about 150 ms of buffering and never
+  changes what is recorded.
 
 - **Levels are dBFS** unless you set a calibration offset. A full-scale sine reads -3 dBFS
   RMS. Use an acoustic calibrator (94 dB @ 1 kHz) to set the offset: `94 - Level Z`.

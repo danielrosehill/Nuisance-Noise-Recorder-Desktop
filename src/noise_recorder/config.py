@@ -17,6 +17,10 @@ DEFAULTS: dict = {
     "sample_rate": 48000,
     "channels": 1,
     "device": "",  # device name as listed by PortAudio; "" = system default
+    "input_channel": 0,  # 1-based input to keep (e.g. 1 = mic in input 1 of a 2-input interface); 0 = mix all
+    "rooms": ["Bedroom", "Living room", "Kitchen", "Balcony", "Outside"],  # editable list for the Room picker
+    "room": "",
+    "output_device": "",  # where Listen plays to; "" = system default output
     "operator": "",
     "location": "",
     # Levels are dBFS unless an offset is set (dB to add to dBFS to get dB SPL).

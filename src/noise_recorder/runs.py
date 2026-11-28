@@ -40,6 +40,8 @@ def finalise(run_dir: Path, rec, device_index: int | None, cfg: dict, form: dict
         "location": form.get("location", ""),
         "notes": form.get("notes", ""),
         "windows": form.get("windows", ""),
+        "room": form.get("room", ""),
+        "nuisance_types": form.get("nuisance_types", []),
         "start_utc": start.isoformat(),
         "start_local": start.astimezone().isoformat(),
         "end_utc": end.isoformat(),
@@ -49,6 +51,7 @@ def finalise(run_dir: Path, rec, device_index: int | None, cfg: dict, form: dict
         "frames": rec.stats.frames,
         "sample_rate_hz": rec.samplerate,
         "channels": rec.channels,
+        "input_channel": None if rec.input_channel is None else rec.input_channel + 1,
         "sample_format": "PCM 24-bit WAV",
         "device": devices.describe(device_index),
         "capture": {

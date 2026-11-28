@@ -28,6 +28,8 @@ pg.setConfigOptions(antialias=True, background="#111418", foreground="#d0d4da")
 
 FFT_N = 8192
 WATERFALL_ROWS = 200  # at 20 fps = 10 s of history
+NUISANCE_TYPES = ["Bar / amplified music", "Construction", "Traffic", "Mechanical hum / HVAC",
+                  "Neighbours / voices", "Dogs / animals", "Aircraft", "Other"]
 RANGES = {"0-500 Hz": 500, "0-2 kHz": 2000, "0-8 kHz": 8000, "Full": None}
 
 
@@ -81,36 +83,97 @@ class RecordTab(QWidget):
         self.window = np.hanning(FFT_N).astype(np.float32)
         self.enbw = FFT_N * float(np.sum(self.window ** 2)) / float(np.sum(self.window)) ** 2
 
-        # --- controls
+        # --- 1. devices
         self.device = QComboBox()
+        self.device.setToolTip("The microphone or audio interface to record from.")
         refresh = QPushButton("Refresh")
+        refresh.setToolTip("Re-scan devices after plugging something in.")
         refresh.clicked.connect(self.load_devices)
+        self.in_channel = QComboBox()
+        self.in_channel.addItem("All inputs mixed", 0)
+        self.in_channel.addItem("Input 1 only (left)", 1)
+        self.in_channel.addItem("Input 2 only (right)", 2)
+        self.in_channel.setToolTip("On a 2-input interface with one mic, pick the input the mic is plugged into. "
+                                   "Mixing in an empty input lowers the level by 6 dB.")
+        self.out_device = QComboBox()
+        self.out_device.setToolTip("Where Listen plays the mic: usually the headphone socket of your interface.")
+        self.listen_btn = QPushButton("🎧 Listen")
+        self.listen_btn.setCheckable(True)
+        self.listen_btn.setToolTip("Hear the mic through the computer. Not needed if your interface has "
+                                   "direct monitoring switched on (you would hear it twice).")
+        self.listen_btn.toggled.connect(self.toggle_listen)
+        self.listen_vol = QSpinBox()
+        self.listen_vol.setRange(0, 400)
+        self.listen_vol.setValue(100)
+        self.listen_vol.setSuffix(" %")
+        self.listen_vol.setToolTip("Headphone volume for Listen. Does not change what is recorded.")
+        self.listen_vol.valueChanged.connect(self._listen_gain)
+
+        dev_row = QHBoxLayout()
+        dev_row.addWidget(self.device, 1)
+        dev_row.addWidget(refresh)
+        out_row = QHBoxLayout()
+        out_row.addWidget(self.out_device, 1)
+        out_row.addWidget(self.listen_btn)
+        out_row.addWidget(self.listen_vol)
+        dev_form = QFormLayout()
+        dev_form.addRow("Record from", dev_row)
+        dev_form.addRow("Input", self.in_channel)
+        dev_form.addRow("Listen through", out_row)
+        dev_box = QGroupBox("1. Microphone and headphones")
+        dev_box.setLayout(dev_form)
+
+        # --- 2. level
+        self.monitor_btn = QPushButton("Check levels")
+        self.monitor_btn.setCheckable(True)
+        self.monitor_btn.setToolTip("Show the live level and spectrum without saving anything.")
+        self.monitor_btn.toggled.connect(self.toggle_monitor)
+        self.level_bar = QProgressBar()
+        self.level_bar.setRange(-60, 0)
+        self.level_bar.setValue(-60)
+        self.level_bar.setFormat("peak %v dBFS")
+        self.level_bar.setMinimumHeight(28)
+        self.level_hint = QLabel("Aim for peaks around -12 dBFS on the loudest sounds; never above -3.")
+        self.level_hint.setWordWrap(True)
+        lvl = QVBoxLayout()
+        lvl.addWidget(self.monitor_btn)
+        lvl.addWidget(self.level_bar)
+        lvl.addWidget(self.level_hint)
+        lvl_box = QGroupBox("2. Set the gain")
+        lvl_box.setLayout(lvl)
+
+        # --- 3. describe + record
         self.duration = QSpinBox()
         self.duration.setRange(5, 3600)
         self.duration.setSuffix(" s")
         self.title = QLineEdit()
-        self.title.setPlaceholderText("e.g. bar music, bedroom")
+        self.title.setPlaceholderText("e.g. bar music")
+        self.room = QComboBox()
+        self.room.setEditable(True)
+        self.room.setToolTip("Pick a room or type a new one; new rooms are remembered.")
         self.location = QLineEdit()
+        self.location.setPlaceholderText("Address or place (remembered)")
         self.windows = QComboBox()
         self.windows.addItems(["", "closed", "open", "partly open"])
+        self.nuisance_checks = []
+        nuis = QGridLayout()
+        for i, name in enumerate(NUISANCE_TYPES):
+            cb = QCheckBox(name)
+            self.nuisance_checks.append(cb)
+            nuis.addWidget(cb, i // 2, i % 2)
         self.notes = QPlainTextEdit()
         self.notes.setPlaceholderText("What you hear, what is switched off, mic position...")
         self.notes.setMaximumHeight(70)
 
         form = QFormLayout()
-        dev_row = QHBoxLayout()
-        dev_row.addWidget(self.device, 1)
-        dev_row.addWidget(refresh)
-        form.addRow("Microphone", dev_row)
-        form.addRow("Duration", self.duration)
         form.addRow("Title", self.title)
-        form.addRow("Location", self.location)
+        form.addRow("Room", self.room)
         form.addRow("Windows/doors", self.windows)
+        form.addRow("Location", self.location)
+        form.addRow("Noise type", nuis)
         form.addRow("Notes", self.notes)
+        form.addRow("Duration", self.duration)
 
-        self.monitor_btn = QPushButton("Monitor")
-        self.monitor_btn.setCheckable(True)
-        self.monitor_btn.toggled.connect(self.toggle_monitor)
         self.record_btn = QPushButton("● Record")
         self.record_btn.setStyleSheet("QPushButton{background:#b3261e;color:white;font-weight:bold;padding:8px}")
         self.record_btn.clicked.connect(self.start_recording)
@@ -118,16 +181,22 @@ class RecordTab(QWidget):
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_recording)
         btns = QHBoxLayout()
-        for b in (self.monitor_btn, self.record_btn, self.stop_btn):
+        for b in (self.record_btn, self.stop_btn):
             btns.addWidget(b)
         self.progress = QProgressBar()
-        self.status = QLabel("Idle. Press Monitor to check levels before recording.")
+        self.status = QLabel("Pick the microphone, press Check levels, set the gain, then Record.")
         self.status.setWordWrap(True)
+        rec_v = QVBoxLayout()
+        rec_v.addLayout(form)
+        rec_v.addLayout(btns)
+        rec_v.addWidget(self.progress)
+        rec_box = QGroupBox("3. Describe and record")
+        rec_box.setLayout(rec_v)
 
         left = QVBoxLayout()
-        left.addLayout(form)
-        left.addLayout(btns)
-        left.addWidget(self.progress)
+        left.addWidget(dev_box)
+        left.addWidget(lvl_box)
+        left.addWidget(rec_box)
         left.addWidget(self.status)
 
         # --- readouts
@@ -206,6 +275,11 @@ class RecordTab(QWidget):
         cfg = self.win.cfg
         self.duration.setValue(int(cfg.get("duration_s", 60)))
         self.location.setText(cfg.get("location", ""))
+        self.room.clear()
+        self.room.addItems([""] + list(cfg.get("rooms", [])))
+        self.room.setCurrentText(cfg.get("room", ""))
+        i = self.in_channel.findData(int(cfg.get("input_channel", 0)))
+        self.in_channel.setCurrentIndex(max(i, 0))
         off = cfg.get("calibration_offset_db")
         self.unit.setText("Units: dB SPL (calibration offset applied)" if off is not None
                           else "Units: dBFS (uncalibrated; compare takes relatively)")
@@ -220,6 +294,14 @@ class RecordTab(QWidget):
         for i in range(self.device.count()):
             if self.device.itemData(i) == want:
                 self.device.setCurrentIndex(i)
+        self.out_device.clear()
+        self.out_device.addItem("System default output", None)
+        for d in devices.list_outputs():
+            self.out_device.addItem(d["label"], d["name"])
+        want = self.win.cfg.get("output_device", "")
+        for i in range(self.out_device.count()):
+            if self.out_device.itemData(i) == want:
+                self.out_device.setCurrentIndex(i)
 
     def device_index(self):
         name = self.device.currentData()
@@ -231,10 +313,13 @@ class RecordTab(QWidget):
     # -------------------------------------------------------------------------------
     def _open(self, path=None, duration=None, tags=None):
         cfg = self.win.cfg
+        ch = self.in_channel.currentData() or 0
         rec = Recorder(self.device_index(), int(cfg.get("sample_rate", 48000)), int(cfg.get("channels", 1)),
-                       path, duration, tags)
+                       path, duration, tags, input_channel=(ch - 1) if ch else None)
         rec.start()
         self.rec = rec
+        if self.listen_btn.isChecked():
+            self._start_listen()
         self.max_a = -np.inf
         self.wf_data = None
         self.timer.start(50)
@@ -245,8 +330,9 @@ class RecordTab(QWidget):
             if self.rec:
                 return
             try:
+                self._save_choices()
                 self._open()
-                self.status.setText(f"Monitoring at {self.rec.samplerate} Hz. Nothing is being saved.")
+                self.status.setText(f"Checking levels at {self.rec.samplerate} Hz. Nothing is being saved.")
                 self.record_btn.setEnabled(True)
             except Exception as e:
                 self.monitor_btn.setChecked(False)
@@ -255,14 +341,49 @@ class RecordTab(QWidget):
             self.rec.stop()
             self.rec = None
             self.timer.stop()
+            self.listen_btn.setChecked(False)
+            self.level_bar.setValue(-60)
             self.status.setText("Idle.")
+
+    def _save_choices(self):
+        cfg = self.win.cfg
+        cfg["device"] = self.device.currentData() or ""
+        cfg["input_channel"] = int(self.in_channel.currentData() or 0)
+        cfg["output_device"] = self.out_device.currentData() or ""
+        room = self.room.currentText().strip()
+        cfg["room"] = room
+        if room and room not in cfg.get("rooms", []):
+            cfg["rooms"] = list(cfg.get("rooms", [])) + [room]
+        cfg["location"] = self.location.text()
+        config.save(cfg)
+
+    def _start_listen(self):
+        try:
+            self.rec.set_listen(True, devices.find_output(self.out_device.currentData()))
+            self.rec.listen_gain = self.listen_vol.value() / 100
+        except Exception as e:
+            self.listen_btn.setChecked(False)
+            QMessageBox.critical(self, "Cannot open headphone output", str(e))
+
+    def toggle_listen(self, on):
+        if on and self.rec is None:
+            self.monitor_btn.setChecked(True)  # opens the input; _open starts listening
+            return
+        if self.rec is not None:
+            if on:
+                self._start_listen()
+            else:
+                self.rec.set_listen(False)
+
+    def _listen_gain(self, v):
+        if self.rec is not None:
+            self.rec.listen_gain = v / 100
 
     def start_recording(self):
         if self.rec and self.rec.path is None:
             self.monitor_btn.setChecked(False)
+        self._save_choices()
         cfg = self.win.cfg
-        cfg["device"] = self.device.currentData() or ""
-        config.save(cfg)
         try:
             self.run_dir = runs.new_run_dir(Path(cfg["runs_dir"]), self.title.text())
             self._open(self.run_dir / "audio.wav", float(self.duration.value()),
@@ -288,7 +409,9 @@ class RecordTab(QWidget):
         self.stop_btn.setEnabled(False)
         self.status.setText("Analysing and sealing (hashes, RFC 3161 timestamp)...")
         form = {"title": self.title.text(), "location": self.location.text(), "notes": self.notes.toPlainText(),
-                "windows": self.windows.currentText(), "operator": self.win.cfg.get("operator", "")}
+                "windows": self.windows.currentText(), "operator": self.win.cfg.get("operator", ""),
+                "room": self.room.currentText().strip(),
+                "nuisance_types": [cb.text() for cb in self.nuisance_checks if cb.isChecked()]}
         idx = self.device_index()
         cfg = dict(self.win.cfg)
         self.win.bg.run(lambda: runs.finalise(run_dir, rec, idx, cfg, form), self._finalised, self._failed)
@@ -337,6 +460,11 @@ class RecordTab(QWidget):
         self.leq.setText(f"{rec.leq_dbfs() + off:.1f}")
         self.lmax.setText(f"{self.max_a:.1f}" if np.isfinite(self.max_a) else "--")
         self.peak.setText(f"{20 * np.log10(max(rec.stats.peak, 1e-12)):.1f}")
+        recent = x[-int(sr * 0.3):]
+        pk = 20 * np.log10(max(float(np.max(np.abs(recent))), 1e-6))
+        self.level_bar.setValue(int(max(-60, min(0, pk))))
+        colour = "#c62828" if pk > -3 else "#f9a825" if pk > -9 else "#2e7d32" if pk > -24 else "#546e7a"
+        self.level_bar.setStyleSheet(f"QProgressBar::chunk{{background:{colour}}}")
         self.clip.setText(f"CLIPPING ({rec.stats.clipped} samples): lower the gain" if rec.stats.clipped else "")
 
         fmax = RANGES[self.wf_range.currentText()] or sr / 2
