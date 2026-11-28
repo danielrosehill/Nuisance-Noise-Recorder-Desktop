@@ -41,7 +41,8 @@ def list_outputs() -> list[dict]:
     labels = _sink_labels()
     out = []
     for i, d in enumerate(sd.query_devices()):
-        if d["max_output_channels"] > 0 and d["name"] not in _ALIASES:
+        # Direct hw: outputs are usually held by the sound server, so only named sinks are offered.
+        if d["max_output_channels"] > 0 and d["name"] not in _ALIASES and "(hw:" not in d["name"]:
             out.append({"index": i, "name": d["name"], "label": labels.get(d["name"], d["name"]),
                         "hostapi": hostapis[d["hostapi"]]["name"]})
     out.sort(key=lambda d: d["hostapi"] != "PulseAudio")
@@ -155,11 +156,24 @@ def _pactl_source(name: str) -> dict | None:
     return None
 
 
+def _hw_label(node: dict) -> str:
+    """Hardware-first label, e.g. 'PCM2902 Audio Codec (USB) - USB Audio CODEC Analog Stereo'."""
+    p = node.get("properties", {})
+    product = p.get("device.product.name") or p.get("alsa.card_name") or ""
+    bus = (p.get("device.bus") or "").upper()
+    desc = node.get("description") or node.get("name", "")
+    if not product:
+        return desc
+    if product in desc:
+        return f"{desc} ({bus})" if bus else desc
+    return f"{product} ({bus}) - {desc}" if bus else f"{product} - {desc}"
+
+
 def _sink_labels() -> dict:
     """PipeWire sink name -> readable label, e.g. 'USB Audio CODEC Analog Stereo'."""
     out = _run(["pactl", "-f", "json", "list", "sinks"]) if shutil.which("pactl") else None
     try:
-        return {s["name"]: s.get("description") or s["name"] for s in json.loads(out or "[]")}
+        return {s["name"]: _hw_label(s) for s in json.loads(out or "[]")}
     except (json.JSONDecodeError, KeyError, TypeError):
         return {}
 
@@ -168,7 +182,6 @@ def _source_labels() -> dict:
     """PipeWire node name -> readable label, e.g. 'SC230 Mono (OHW325)'."""
     out = _run(["pactl", "-f", "json", "list", "sources"]) if shutil.which("pactl") else None
     try:
-        return {src["name"]: f"{src.get('description')} ({src.get('properties', {}).get('device.nick', 'sound server')})"
-                for src in json.loads(out or "[]")}
+        return {s["name"]: _hw_label(s) for s in json.loads(out or "[]")}
     except (json.JSONDecodeError, KeyError, TypeError):
         return {}

@@ -90,11 +90,12 @@ class RecordTab(QWidget):
         refresh.setToolTip("Re-scan devices after plugging something in.")
         refresh.clicked.connect(self.load_devices)
         self.in_channel = QComboBox()
-        self.in_channel.addItem("All inputs mixed", 0)
-        self.in_channel.addItem("Input 1 only (left)", 1)
-        self.in_channel.addItem("Input 2 only (right)", 2)
-        self.in_channel.setToolTip("On a 2-input interface with one mic, pick the input the mic is plugged into. "
-                                   "Mixing in an empty input lowers the level by 6 dB.")
+        self.in_channel.addItem("Both channels, mixed", 0)
+        self.in_channel.addItem("Left channel only (ch 1)", 1)
+        self.in_channel.addItem("Right channel only (ch 2)", 2)
+        self.in_channel.setToolTip("Which channel of the device to record. A 2-input USB interface sends its first "
+                                   "mic input as the left channel and its second as the right. With one mic, pick "
+                                   "its channel: mixing in an empty channel lowers the level by 6 dB.")
         self.out_device = QComboBox()
         self.out_device.setToolTip("Where Listen plays the mic: usually the headphone socket of your interface.")
         self.listen_btn = QPushButton("🎧 Listen")
@@ -118,7 +119,7 @@ class RecordTab(QWidget):
         out_row.addWidget(self.listen_vol)
         dev_form = QFormLayout()
         dev_form.addRow("Record from", dev_row)
-        dev_form.addRow("Input", self.in_channel)
+        dev_form.addRow("Channel", self.in_channel)
         dev_form.addRow("Listen through", out_row)
         dev_box = QGroupBox("1. Microphone and headphones")
         dev_box.setLayout(dev_form)

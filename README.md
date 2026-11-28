@@ -16,6 +16,8 @@ was not altered.
 | **Settings** | Runs folder, sample rate, calibration offset and mic response file, OpenRouter key and model, TSA URL, GPG key. |
 | **About & mic guide** | How to choose and set up a microphone for ambient and nuisance noise (also at [`src/noise_recorder/data/microphone-guide.md`](src/noise_recorder/data/microphone-guide.md)). Buying advice by tier: [docs/hardware-guide.md](docs/hardware-guide.md). |
 
+![Record tab](docs/screenshots/record-tab.png)
+
 ## Install (Ubuntu)
 
 ```bash
@@ -57,6 +59,16 @@ the files above. Tooling should find recordings by listing that folder and readi
 `sample_rate_hz`, `channels`, `input_channel` (1-based, or null for a mix), `device`.
 Check integrity with `nnrec verify <run-dir>` before uploading anywhere.
 
+### Folder contract (for scripts and agent skills)
+
+The base folder is set in **Settings → Runs folder** (`runs_dir` in the app's config file;
+default `~/Noise-Recordings`). Every recording is one folder,
+`<runs_dir>/<UTC start YYYY-MM-DDTHH-MM-SSZ>_<title slug>/`, with the files above. Tools
+should find recordings by listing that folder and reading each `recording.json`. Stable keys:
+`title`, `room`, `windows`, `location`, `notes`, `nuisance_types` (list), `start_utc`,
+`start_local`, `end_utc`, `duration_s`, `sample_rate_hz`, `channels`, `input_channel`
+(1-based, or null for a mix), `device`. Run `nnrec verify <run-dir>` before uploading anywhere.
+
 ## CLI (JSON output, for scripts and agents)
 
 ```bash
@@ -71,6 +83,11 @@ nnrec export <run-dir> [--dest x.zip]
 ```
 
 ## Notes
+
+- **Monitoring.** If your interface has a direct-monitor switch, that is zero-latency; leave
+  *Listen* off or you hear the mic twice. *Listen* plays the selected channel to any output
+  (laptop jack, interface phones) with about 150 ms of buffering and never changes what is
+  recorded. *Check levels* only drives the meters; it makes no sound.
 
 - **Monitoring.** If your interface has a direct-monitor switch, use it: zero latency, and
   leave *Listen* off or you will hear the mic twice. *Listen* is for interfaces without one.
