@@ -56,3 +56,5 @@ hardware-backed key storage.
   (Osek Murshe, Israel)", the DSR Holdings business address in Jerusalem; Generator Product).
   It hit a reCAPTCHA image challenge, so the agent left it unsubmitted. Google saved the draft to Daniel's account for him to submit. Reply sent saying the
   EOI is coming and offering the VAT certificate (Gmail 1a227fd145bf72d4).
+- 2026-11-29: the EOI reCAPTCHA kept failing for Daniel too, so the answers went to Scott by email instead
+  (Gmail 1a22804002835833), asking him to accept them that way. Waiting for his reply.
