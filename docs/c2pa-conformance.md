@@ -1,6 +1,6 @@
 # C2PA conformance and a trusted signing certificate
 
-Status as of 2026-11-29: **eligibility enquiry sent; nothing submitted yet.**
+Status as of 2026-11-29: **eligible as an Israeli osek murshe; EOI filled in, awaiting Daniel's reCAPTCHA submit; then the agreement with Erin Barratt.**
 
 ## Why
 `src/noise_recorder/c2pa_sign.py` signs with a locally generated CA. Verifiers report the
@@ -48,3 +48,11 @@ hardware-backed key storage.
 ## Log
 - 2026-11-29: email sent to conformance@c2pa.org asking about individual eligibility, fees, and
   software key storage at Level 1 for Edge (Gmail message ID 1a2249cc84742c5b). Awaiting reply.
+- 2026-11-29: Scott Perry (conformance admin) replied that individuals can't sign, but registration with a legal
+  organisation in Israel is enough: fill in the EOI, then Erin Barratt arranges the legal agreement. A VAT-registered
+  sole trader (osek murshe, trading as DSR Holdings) qualifies. Answers: no fees now (nominal cost-recovery fees
+  expected within a year); an encrypted software-stored key is fine at Level 1 Edge.
+- 2026-11-29: EOI Google Form filled in by agent browser (Legal Org "Daniel Rosehill, trading as DSR Holdings
+  (Osek Murshe, Israel)", the DSR Holdings business address in Jerusalem; Generator Product).
+  It hit a reCAPTCHA image challenge, so the agent left it unsubmitted. Google saved the draft to Daniel's account for him to submit. Reply sent saying the
+  EOI is coming and offering the VAT certificate (Gmail 1a227fd145bf72d4).
